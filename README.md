@@ -3,8 +3,7 @@
 [![CI](https://github.com/hbenali/jconsole-web/actions/workflows/push.yml/badge.svg)](https://github.com/hbenali/jconsole-web/actions/workflows/push.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**JConsole in your browser.** One jar, no dependencies, Java 17+. Monitor and manage JVMs over JMX from a web UI,
-the way [frontail](https://github.com/hbenali/frontail) puts `tail -F` in a browser.
+**JConsole in your browser.** One jar, no dependencies, Java 17+. Monitor and manage JVMs over JMX from a web UI.
 
 - **Overview**: live heap, threads, classes and CPU charts (hover for values), uptime, GC totals.
 - **Memory**: every memory pool with usage bars and peaks; run a GC (opt-in).

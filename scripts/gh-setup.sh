@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Applies the repository settings this skeleton assumes. Every call below was
-# used (and verified) on hbenali/frontail. Needs `gh` logged in as an admin of
+# used and verified on a real repository. Needs `gh` logged in as an admin of
 # the repository (`gh auth switch -u <owner>`).
 #
 # Usage: scripts/gh-setup.sh OWNER/REPO "Short description" topic1,topic2,...
