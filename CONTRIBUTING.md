@@ -41,3 +41,5 @@ This project follows the [Contributor Covenant](CODE_OF_CONDUCT.md). By particip
 ## License
 
 Contributions are accepted under the project's license (see [LICENSE](LICENSE)).
+
+Parsers of untrusted text have fuzz targets in `ParserFuzzTest` (Jazzer). `mvn test` replays the seeds; to fuzz for real run `JAZZER_FUZZ=1 mvn test -Dtest=ParserFuzzTest`.

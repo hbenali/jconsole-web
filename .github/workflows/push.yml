@@ -32,6 +32,30 @@ jobs:
             target/jconsole-web-*.cdx.xml
           if-no-files-found: error
 
+  fuzz:
+    name: Fuzz parsers (Jazzer)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-version: 25
+          cache: maven
+      # About 20 s per target. A finding fails the job and the reproducer is kept as an artifact.
+      - run: mvn -B test -Dtest=ParserFuzzTest
+        env:
+          JAZZER_FUZZ: "1"
+      - name: Keep crash reproducers
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crashes
+          path: |
+            crash-*
+            .cifuzz-corpus
+          if-no-files-found: ignore
+
   release:
     name: GitHub release (draft)
     needs: build

@@ -86,3 +86,5 @@ Lessons: don't remove `contents: write` from a workflow job that pushes commits 
 - Lighthouse (desktop and mobile) is 100/100/100/100 on the app; the bf-cache audit fails on purpose (`Cache-Control: no-store`). Run it with `--extra-headers` `Authorization: Bearer <token>` or it audits the sign-in page.
 - Coverage: `mvn package` writes `target/site/jacoco`.
 - Docker: JVM flags come from `JCONSOLE_WEB_JAVA_OPTS` through a `sh -c` entrypoint.
+- Fuzzing: `ParserFuzzTest` (Jazzer, test scope; its JUnit 5.9 transitives are excluded in the pom). `mvn test` only replays the seeds in `src/test/resources/.../ParserFuzzTestInputs`; `JAZZER_FUZZ=1 mvn test -Dtest=ParserFuzzTest` really fuzzes (CI job `fuzz`). A new parser of untrusted text gets a target.
+- The `main` ruleset blocks deletion and force-push (never rewrite published history; fix forward).

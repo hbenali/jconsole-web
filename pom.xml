@@ -32,6 +32,18 @@
       <version>6.1.3</version>
       <scope>test</scope>
     </dependency>
+    <dependency>
+      <!-- Coverage-guided fuzz tests (src/test/.../ParserFuzzTest). A plain `mvn test` replays the seed inputs only. -->
+      <groupId>com.code-intelligence</groupId>
+      <artifactId>jazzer-junit</artifactId>
+      <version>0.30.0</version>
+      <scope>test</scope>
+      <exclusions>
+        <!-- it declares JUnit 5.9; keep the JUnit 6 above on the classpath -->
+        <exclusion><groupId>org.junit.jupiter</groupId><artifactId>*</artifactId></exclusion>
+        <exclusion><groupId>org.junit.platform</groupId><artifactId>*</artifactId></exclusion>
+      </exclusions>
+    </dependency>
   </dependencies>
 
   <build>
