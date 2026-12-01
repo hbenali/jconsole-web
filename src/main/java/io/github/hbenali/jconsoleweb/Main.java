@@ -58,6 +58,9 @@ public final class Main {
             cfg.tokenGenerated = true;
         }
 
+        if (!cfg.noSerialFilter && !SerialFilter.install()) {
+            System.out.println("Note: a serial filter was already set (-Djdk.serialFilter); jconsole-web leaves it as it is.");
+        }
         Targets targets = new Targets(cfg);
         WebServer server = new WebServer(cfg, targets);
         server.start();

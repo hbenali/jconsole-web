@@ -26,7 +26,10 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: jar
-          path: target/jconsole-web-*.jar
+          path: |
+            target/jconsole-web-*.jar
+            target/jconsole-web-*.cdx.json
+            target/jconsole-web-*.cdx.xml
           if-no-files-found: error
 
   release:
@@ -43,15 +46,25 @@ jobs:
         with:
           name: jar
           path: dist
-      # SHA256SUMS lists the jar; verify with: sha256sum -c SHA256SUMS
+      # The tag must equal the version in pom.xml: the jar and SBOM names carry it.
       - name: Checksums
         working-directory: dist
-        run: sha256sum jconsole-web-*.jar > SHA256SUMS && cat SHA256SUMS
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          test -f "jconsole-web-$TAG.jar" || { echo "tag $TAG does not match the pom version"; ls; exit 1; }
+          test -f "jconsole-web-$TAG.cdx.json" || { echo "SBOM missing"; ls; exit 1; }
+          sha256sum jconsole-web-* > SHA256SUMS && cat SHA256SUMS   # verify with: sha256sum -c SHA256SUMS
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
-            dist/*.jar
+            dist/jconsole-web-*
             dist/SHA256SUMS
+      # Binds the CycloneDX SBOM to the jar (verify with: gh attestation verify ... ; gh attestation download).
+      - uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-path: dist/jconsole-web-${{ github.ref_name }}.jar
+          sbom-path: dist/jconsole-web-${{ github.ref_name }}.cdx.json
       # Releases are immutable once published: create a draft with the assets,
       # then publish it by hand with notes (gh release edit TAG --draft=false).
       - name: Create draft release
@@ -59,7 +72,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
-        run: gh release create "$TAG" dist/*.jar dist/SHA256SUMS --repo "$REPO" --draft --title "$TAG" --generate-notes
+        run: gh release create "$TAG" dist/* --repo "$REPO" --draft --title "$TAG" --generate-notes
 
   docker:
     name: Docker (Docker Hub + GHCR)

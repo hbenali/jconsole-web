@@ -56,6 +56,10 @@ final class Config {
     String oidcGroupClaim = "groups";
     boolean oidcAllowAny;
     boolean insecureAnonymous;
+    boolean noSerialFilter;
+    final Set<String> connectAllowHosts = new HashSet<>();
+    String jmxPasswordFile;
+    String oidcClientSecretFile;
 
     static final String USAGE = """
             Usage: jconsole-web [options]
@@ -73,10 +77,13 @@ final class Config {
               -t, --target NAME=URL    add a remote JMX target, e.g.
                                        app=service:jmx:rmi:///jndi/rmi://host:9010/jmxrmi (repeatable)
                   --jmx-user USER      user for the --target connections
-                                       (password: env JCONSOLE_WEB_JMX_PASSWORD)
+                                       (password: env JCONSOLE_WEB_JMX_PASSWORD or --jmx-password-file)
+                  --jmx-password-file F  read that password from a file (Docker/Kubernetes secret)
                   --no-local           do not list JVMs of the same user on this machine
                   --no-self            do not list jconsole-web's own JVM
-                  --allow-connect      let the browser open arbitrary JMX service URLs
+                  --allow-connect      let admins open arbitrary JMX service URLs (rmi over jndi/rmi only)
+                  --connect-allow-host H  with --allow-connect: only these target hosts (repeatable)
+                  --no-serial-filter   do not restrict Java deserialization of data from monitored JVMs
                   --allow-write        allow setting attributes, invoking operations, running GC
 
             Authentication: --auth MODE (default token)
@@ -94,7 +101,9 @@ final class Config {
                   --auth-header NAME   header carrying the user (default X-Forwarded-User)
                   --trusted-proxy ADDR address or CIDR of a trusted proxy (repeatable)
                   --oidc-issuer URL    issuer, e.g. https://keycloak.example.com/realms/main
-                  --oidc-client-id ID  client id (secret: env JCONSOLE_WEB_OIDC_CLIENT_SECRET)
+                  --oidc-client-id ID  client id (secret: env JCONSOLE_WEB_OIDC_CLIENT_SECRET
+                                       or --oidc-client-secret-file)
+                  --oidc-client-secret-file F  read the client secret from a file
                   --oidc-scopes S      default "openid email profile"
                   --oidc-user-claim C  claim used as user name (default preferred_username)
                   --oidc-group-claim C claim listing groups (default groups)
@@ -107,10 +116,82 @@ final class Config {
 
               -h, --help               show this help
               -v, --version            show the version
+
+            Every option can also be set with an environment variable: JCONSOLE_WEB_ + the option name in
+            capitals with _ for - (JCONSOLE_WEB_PORT=9000, JCONSOLE_WEB_ALLOW_WRITE=true). Repeatable options
+            take a comma- or newline-separated list. Command-line options win over the environment.
+            Secrets: use the *_FILE variants (JCONSOLE_WEB_TOKEN_FILE=/run/secrets/token, ...) so they are not
+            in the environment or the process list; setting both a secret and its file is an error.
             """;
+
+    private static final String ENV_PREFIX = "JCONSOLE_WEB_";
+    private static final List<String> ENV_FLAGS = List.of("no-local", "no-self", "allow-connect", "allow-write",
+            "oidc-allow-any", "insecure-allow-anonymous", "no-serial-filter");
+    private static final List<String> ENV_VALUES = List.of("host", "port", "interval", "token", "token-file", "jmx-user",
+            "jmx-password-file", "public-url", "auth", "users-file", "ldap-url", "ldap-dn-template", "auth-header",
+            "oidc-issuer", "oidc-client-id", "oidc-client-secret-file", "oidc-scopes", "oidc-user-claim", "oidc-group-claim");
+    private static final List<String> ENV_LISTS = List.of("allowed-host", "allowed-origin", "target", "trusted-proxy",
+            "admin-user", "allowed-user", "allowed-email-domain", "allowed-group", "connect-allow-host");
+
+    static String envName(String option) {
+        return ENV_PREFIX + option.toUpperCase(Locale.ROOT).replace('-', '_');
+    }
+
+    /** The environment as synthetic options; real command-line options come after and win. */
+    private static List<String> envArgs(Map<String, String> env) {
+        List<String> out = new ArrayList<>();
+        for (String o : ENV_FLAGS) {
+            String v = env.get(envName(o));
+            if (v == null || v.isBlank()) {
+                continue;
+            }
+            switch (v.strip().toLowerCase(Locale.ROOT)) {
+                case "1", "true", "yes", "on" -> out.add("--" + o);
+                case "0", "false", "no", "off" -> { }
+                default -> throw new IllegalArgumentException(envName(o) + " must be true or false");
+            }
+        }
+        for (String o : ENV_VALUES) {
+            String v = env.get(envName(o));
+            if (v != null && !v.isBlank()) {
+                out.add("--" + o + "=" + v.strip());
+            }
+        }
+        for (String o : ENV_LISTS) {
+            String v = env.get(envName(o));
+            if (v != null) {
+                for (String item : v.split("[,\\n]")) {
+                    if (!item.isBlank()) {
+                        out.add("--" + o + "=" + item.strip());
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    /** A secret from a file (Docker/Kubernetes secrets): small, one value, trailing newline removed. */
+    static String readSecretFile(String what, String file) {
+        try {
+            Path p = Path.of(file);
+            if (!Files.isRegularFile(p) || Files.size(p) > 4096) {
+                throw new IllegalArgumentException(what + ": " + file + " must be a regular file of at most 4 KiB");
+            }
+            String v = Files.readString(p, StandardCharsets.UTF_8).replaceAll("[\\r\\n]+$", "");
+            if (v.isEmpty()) {
+                throw new IllegalArgumentException(what + ": " + file + " is empty");
+            }
+            return v;
+        } catch (IOException e) {
+            throw new IllegalArgumentException(what + ": cannot read " + file + ": " + e.getMessage(), e);
+        }
+    }
 
     static Config parse(String[] args, Map<String, String> env) {
         Config c = new Config();
+        List<String> merged = new ArrayList<>(envArgs(env));
+        merged.addAll(List.of(args));
+        args = merged.toArray(new String[0]);
         String tokenFile = null;
         for (int i = 0; i < args.length; i++) {
             String a = args[i];
@@ -130,6 +211,7 @@ final class Config {
                 case "--allow-write" -> c.allowWrite = true;
                 case "--oidc-allow-any" -> c.oidcAllowAny = true;
                 case "--insecure-allow-anonymous" -> c.insecureAnonymous = true;
+                case "--no-serial-filter" -> c.noSerialFilter = true;
                 default -> {
                     String val = inline != null ? inline : (i + 1 < args.length ? args[i + 1] : null);
                     if (val == null) {
@@ -145,6 +227,9 @@ final class Config {
                         case "--token" -> c.token = val;
                         case "--token-file" -> tokenFile = val;
                         case "--jmx-user" -> c.jmxUser = val;
+                        case "--jmx-password-file" -> c.jmxPasswordFile = val;
+                        case "--oidc-client-secret-file" -> c.oidcClientSecretFile = val;
+                        case "--connect-allow-host" -> c.connectAllowHosts.add(val.toLowerCase(Locale.ROOT));
                         case "--allowed-host" -> c.allowedHosts.add(val.toLowerCase(Locale.ROOT));
                         case "--allowed-origin" -> c.allowedOrigins.add(val.replaceAll("/+$", "").toLowerCase(Locale.ROOT));
                         case "--public-url" -> c.publicUrl = val;
@@ -179,17 +264,25 @@ final class Config {
                 }
             }
         }
-        if (tokenFile != null) {
-            try {
-                c.token = Files.readString(Path.of(tokenFile), StandardCharsets.UTF_8).strip();
-            } catch (IOException e) {
-                throw new IllegalArgumentException("cannot read token file: " + e.getMessage(), e);
-            }
-        } else if (c.token == null && env.get("JCONSOLE_WEB_TOKEN") != null) {
-            c.token = env.get("JCONSOLE_WEB_TOKEN").strip();
+        if (tokenFile != null && c.token != null) {
+            throw new IllegalArgumentException("use only one of the token and the token file (--token / --token-file, "
+                    + envName("token") + " / " + envName("token-file") + ")");
         }
-        c.jmxPassword = env.get("JCONSOLE_WEB_JMX_PASSWORD");
-        c.oidcClientSecret = env.get("JCONSOLE_WEB_OIDC_CLIENT_SECRET");
+        if (tokenFile != null) {
+            c.token = readSecretFile("token file", tokenFile).strip();
+        }
+        // plain-environment secrets (no command-line option on purpose: argv shows up in the process list)
+        String jmxPw = env.get("JCONSOLE_WEB_JMX_PASSWORD");
+        if (c.jmxPasswordFile != null && jmxPw != null && !jmxPw.isEmpty()) {
+            throw new IllegalArgumentException("set either JCONSOLE_WEB_JMX_PASSWORD or the JMX password file, not both");
+        }
+        c.jmxPassword = c.jmxPasswordFile != null ? readSecretFile("JMX password file", c.jmxPasswordFile) : jmxPw;
+        String secret = env.get("JCONSOLE_WEB_OIDC_CLIENT_SECRET");
+        if (c.oidcClientSecretFile != null && secret != null && !secret.isEmpty()) {
+            throw new IllegalArgumentException("set either JCONSOLE_WEB_OIDC_CLIENT_SECRET or the client secret file, not both");
+        }
+        c.oidcClientSecret = c.oidcClientSecretFile != null
+                ? readSecretFile("OIDC client secret file", c.oidcClientSecretFile) : secret;
         if (c.token != null && c.token.length() < 8) {
             throw new IllegalArgumentException("the token must be at least 8 characters");
         }

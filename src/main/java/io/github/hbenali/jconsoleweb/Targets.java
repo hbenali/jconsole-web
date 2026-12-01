@@ -89,13 +89,7 @@ final class Targets {
                     if (d.id().equals(Long.toString(self))) {
                         continue;
                     }
-                    String name = d.displayName();
-                    if (name == null || name.isBlank()) {
-                        name = "(unnamed)";
-                    }
-                    if (name.length() > 160) {
-                        name = name.substring(0, 160) + "...";
-                    }
+                    String name = shortName(d.displayName());
                     out.add(new Vm("pid" + d.id(), name, "local", "pid " + d.id()));
                 }
             } catch (RuntimeException | Error e) {
@@ -105,15 +99,55 @@ final class Targets {
         return out;
     }
 
+    /** Main class or jar only: the arguments after it often hold passwords and tokens. */
+    static String shortName(String displayName) {
+        if (displayName == null || displayName.isBlank()) {
+            return "(unnamed)";
+        }
+        String first = displayName.strip().split("\\s+", 2)[0];
+        return first.length() > 160 ? first.substring(0, 160) + "..." : first;
+    }
+
     // ---- connecting -------------------------------------------------------
+
+    /**
+     * Only the plain RMI-over-JNDI form is accepted for URLs typed in the browser:
+     * {@code service:jmx:rmi:///jndi/rmi://host:port/name} (or with the host before /jndi). Everything else a JMX URL can
+     * express is refused on purpose: {@code /jndi/ldap://} and {@code /jndi/dns://} (JNDI injection), {@code /stub/...}
+     * (a serialized stub supplied by the caller), {@code iiop}, {@code jmxmp}.
+     */
+    private static final java.util.regex.Pattern DYNAMIC_URL = java.util.regex.Pattern.compile(
+            "service:jmx:rmi://(?:(?<h1>[A-Za-z0-9.\\-]{1,253}|\\[[0-9A-Fa-f:.]+\\])(?::\\d{1,5})?)?"
+                    + "/jndi/rmi://(?<h2>[A-Za-z0-9.\\-]{1,253}|\\[[0-9A-Fa-f:.]+\\])(?::\\d{1,5})?/[A-Za-z0-9_.\\-]{1,100}");
+
+    /** The host an acceptable dynamic URL connects to, or null when the URL is not acceptable. */
+    static String dynamicHost(String url) {
+        if (url == null || url.length() > 300) {
+            return null;
+        }
+        java.util.regex.Matcher m = DYNAMIC_URL.matcher(url);
+        if (!m.matches()) {
+            return null;
+        }
+        String h1 = m.group("h1");
+        String h2 = m.group("h2");
+        if (h1 != null && !h1.equalsIgnoreCase(h2)) {
+            return null; // two different hosts: the second is the real registry, so do not let the first hide it
+        }
+        return h2.toLowerCase(java.util.Locale.ROOT);
+    }
 
     /** Registers a URL given by the browser (only when --allow-connect). */
     String addDynamic(String name, String url) throws TargetException {
         if (!cfg.allowConnect) {
             throw new TargetException(403, "connecting to arbitrary JMX URLs is disabled (start with --allow-connect)", null);
         }
-        if (url == null || !url.startsWith("service:jmx:") || url.length() > 500) {
-            throw new TargetException(400, "the URL must be a service:jmx: URL", null);
+        String host = dynamicHost(url);
+        if (host == null) {
+            throw new TargetException(400, "only service:jmx:rmi:///jndi/rmi://host:port/name URLs are accepted", null);
+        }
+        if (!cfg.connectAllowHosts.isEmpty() && !cfg.connectAllowHosts.contains(host)) {
+            throw new TargetException(403, "that host is not in the allowed list (--connect-allow-host)", null);
         }
         if (dynamic.size() >= MAX_DYNAMIC) {
             throw new TargetException(409, "too many connections; close one first", null);

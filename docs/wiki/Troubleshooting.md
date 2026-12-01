@@ -25,3 +25,12 @@ reachable from jconsole-web, and both the registry port and the RMI port must be
 once; start again at `/`.
 
 **Forgot the generated token.** Restart: a new one is printed. Set `JCONSOLE_WEB_TOKEN` to keep it stable.
+
+**"set either JCONSOLE_WEB_TOKEN or the token file, not both".** A secret and its `_FILE` variant are both set. Unset one;
+the server refuses to guess which wins.
+
+**A secret file is rejected.** It must be a regular file (not a directory), non-empty, at most 4 KiB. In Docker, check the
+mount path (`/run/secrets/<name>`) and that the container user (uid 10001) can read it.
+
+**"only service:jmx:rmi:///jndi/rmi://host:port/name URLs are accepted".** Typed connect URLs are restricted on purpose
+(JNDI/LDAP and stub forms are injection vectors). Use `--target` for anything else.

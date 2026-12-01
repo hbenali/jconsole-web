@@ -18,7 +18,8 @@ Run the tests, linter and type/vet checks before committing; CI runs them on eve
 
 - `Main`: entry point (parse, validate, start, shutdown hook, `hash-password`). `Config`: options and `validate()` (refuses unsafe combos).
 - `WebServer`: all HTTP: routing, security headers, Host/Origin checks, sign-in endpoints per mode, JSON API, SSE `/api/vms/{id}/stream`.
-- `Auth` (principals, sessions, token/password/header checks), `Throttle`, `UserStore` + `Passwords` (PBKDF2 users file), `Ldap`, `Oidc`, `Cidr`.
+- `Auth` (principals, sessions, token/password/header checks, client address behind proxies), `Throttle`, `UserStore` + `Passwords` (PBKDF2 users file), `Ldap`, `Oidc`, `Cidr`. `Audit`: one log line per sign-in/write. `SerialFilter`: process-wide deserialization allow-list for JMX/RMI data.
+- `Config`: options, env vars (`JCONSOLE_WEB_<OPTION>`, merged in front of argv so the command line wins) and `_FILE` secrets (`readSecretFile`). Adding an option means: the `case`, the usage text, and the `ENV_*` lists (a test-less drift check is in the review notes below).
 - `Targets`: the JVM list and cached JMX connections (self, Attach API, `--target`, browser-added). `Metrics`: Overview/Memory/Threads/Summary via platform MXBeans. `MBeans`: tree, attributes, set, invoke. `Values`: JMX value <-> JSON. `Json`: tiny writer/parser.
 - `src/main/resources/web/`: the UI, plain files, no build step, CSP-safe (no inline script/style, no `innerHTML`; every JVM-provided string goes through `textContent`). `login.html` is a template (`@@HINT@@`, `@@FIELDS@@`, `@@ERROR@@`).
 - Tests: JUnit 5; `WebServerTest` and `AuthTest` start the real server in-process (`-p 0`, own JVM as target); `AuthTest` also runs a fake OpenID provider.
@@ -33,6 +34,16 @@ Run the tests, linter and type/vet checks before committing; CI runs them on eve
 - **The read-only JMX role cannot call operations**, so `ThreadMXBean.getThreadInfo` is denied (the Threads tab needs a control role on the target); attribute reads still work.
 - **A killed background task kills the servers started in it**: start long-lived test servers with `setsid nohup`.
 - Longs above 2^53 are sent as strings (`Json`), JS would silently round them.
+- **Env vars/secrets**: every option is `JCONSOLE_WEB_<OPTION>`; secrets also come from `*_FILE`. A secret and its file together is an error (never guess). JMX/OIDC secrets deliberately have no argv option. Never echo a secret in an error message.
+- **Deserialization**: the JMX client deserializes whatever the monitored JVM sends, so `SerialFilter` allows only JDK management/RMI types plus limits. Verified against a real remote RMI JVM, local attach and self; if a new feature needs another package, add it to `PATTERN` and re-test against a real remote JVM.
+- **Typed connect URLs** are restricted by regex to `service:jmx:rmi://[host]/jndi/rmi://host:port/name` (`Targets.dynamicHost`); never loosen to "starts with service:jmx:" (JNDI/ldap injection, caller-supplied `stub`).
+- **Never log written values; sanitize everything client-supplied in log lines** (`Audit.clean`).
+- **Thread pool gotcha**: a `ThreadPoolExecutor` only grows past its core size when the queue is full, so the pool is fixed (64) with a bounded queue. `maxReqTime` (30 s) drops stalled requests; do NOT set `maxRspTime`, live streams are long responses (checked: a 42 s stream survives).
+- **Basic auth creates no sessions** (a polling client without a cookie jar would grow the table); a verified header is cached 60 s by its hash.
+- **Failed-login keys are per client address; behind a trusted proxy the address is the nearest untrusted `X-Forwarded-For` hop** (`Auth.clientAddress`), otherwise one attacker would lock out every user.
+- **`pkill -f`/`pgrep -f` patterns match the shell that runs them** (exit 144 kills the command): use `[j]ava`-style patterns or PIDs.
+- **A mutation that does not compile looks like a "missed" mutation**; check for compile errors when mutation-testing.
+- **SBOM**: `cyclonedx-maven-plugin` (CycloneDX 1.6 JSON+XML) runs at `package`; the release job checks the tag equals the pom version (the file names carry it), checksums jar+SBOMs, attests them and binds the SBOM to the jar with `attest-sbom`.
 - **Security tests fail without the fix.** Every auth/injection/resource-limit fix ships with a regression test that was seen failing first (the trusted-proxy, nonce and state-binding checks were mutation-tested).
 - **Verify behaviour end to end, not just in unit tests.** Real server + a real browser (headless Chrome over CDP works) caught the clipped chart axis and the wrong MBean nesting that unit tests could not.
 - **Library upgrades change semantics silently.** After a major bump, run the real program and compare behaviour, not just the test suite.

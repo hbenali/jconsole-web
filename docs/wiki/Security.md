@@ -30,6 +30,19 @@ Register `https://your-host/oidc/callback` as a redirect URI, give the client id
 any) in `JCONSOLE_WEB_OIDC_CLIENT_SECRET`. Always restrict who may sign in (`--allowed-group`, `--allowed-email-domain`,
 `--allowed-user`): without a restriction every account of the provider would get in, so the server refuses to start.
 
+## Docker and Kubernetes secrets
+
+Prefer files over environment variables for secrets: `JCONSOLE_WEB_TOKEN_FILE`, `JCONSOLE_WEB_JMX_PASSWORD_FILE`,
+`JCONSOLE_WEB_OIDC_CLIENT_SECRET_FILE` (mount the secret at `/run/secrets/...`, or a Kubernetes secret volume). The value
+then appears in neither `docker inspect`, `/proc/*/environ` nor the process list. Every other option is a
+`JCONSOLE_WEB_*` variable too, so a container needs no command line.
+
+## Audit log
+
+Standard error carries one line per sign-in, failed sign-in, write and refused write
+(`... audit event=write user=alice ip=203.0.113.7 vm=app action=invoke mbean=... operation=gc`). Ship it with your
+container logs. Written values are never logged.
+
 ## Passwords and secrets
 
 Never put secrets in argv where you can avoid it: use `JCONSOLE_WEB_TOKEN`, `--token-file`, `JCONSOLE_WEB_JMX_PASSWORD`,

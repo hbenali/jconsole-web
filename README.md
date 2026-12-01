@@ -25,10 +25,28 @@ java -jar target/jconsole-web-*.jar
 Docker (Docker Hub or GHCR):
 
 ```sh
-docker run --rm -p 8080:8080 -e JCONSOLE_WEB_TOKEN=change-me-please \
-  hbenali/jconsoleweb \
-  --target 'app=service:jmx:rmi:///jndi/rmi://host.docker.internal:9010/jmxrmi'
-# or: ghcr.io/hbenali/jconsoleweb
+docker run --rm -p 8080:8080 \
+  -e JCONSOLE_WEB_TOKEN=change-me-please \
+  -e JCONSOLE_WEB_TARGET='app=service:jmx:rmi:///jndi/rmi://host.docker.internal:9010/jmxrmi' \
+  hbenali/jconsoleweb          # or ghcr.io/hbenali/jconsoleweb
+```
+
+Compose with Docker secrets, so the token is neither in the environment nor in `docker inspect` / the process list:
+
+```yaml
+services:
+  jconsole-web:
+    image: hbenali/jconsoleweb:0.2.0
+    ports: ["127.0.0.1:8080:8080"]
+    environment:
+      JCONSOLE_WEB_TOKEN_FILE: /run/secrets/jcw_token
+      JCONSOLE_WEB_TARGET: "app=service:jmx:rmi:///jndi/rmi://app:9010/jmxrmi"
+      JCONSOLE_WEB_JMX_USER: monitor
+      JCONSOLE_WEB_JMX_PASSWORD_FILE: /run/secrets/jmx_password
+    secrets: [jcw_token, jmx_password]
+secrets:
+  jcw_token: { file: ./secrets/jcw_token }
+  jmx_password: { file: ./secrets/jmx_password }
 ```
 
 Monitoring an application remotely needs JMX switched on in *that* JVM, for example:
@@ -54,6 +72,25 @@ Local JVMs need nothing: jconsole-web attaches and starts the management agent i
 | `--allow-write` | allow setting attributes, invoking operations and GC (**off by default**) |
 | `--auth MODE` | `token` (default), `none`, `basic`, `form`, `header`, `oidc` |
 | `--public-url URL` | external URL (needed for `oidc`; `https` makes cookies `Secure`) |
+
+### Environment variables and secrets
+
+Every option is also an environment variable: `JCONSOLE_WEB_` + the option name in capitals with `_` for `-`
+(`--allow-write` is `JCONSOLE_WEB_ALLOW_WRITE=true`, `--port` is `JCONSOLE_WEB_PORT=9000`). Repeatable options
+(`--target`, `--trusted-proxy`, `--allowed-user`, ...) take a comma- or newline-separated list. Command-line options win
+over the environment. The container image sets `JCONSOLE_WEB_HOST=0.0.0.0` and `JCONSOLE_WEB_NO_LOCAL=true`.
+
+Secrets can be read from files (Docker secrets, Kubernetes secrets, systemd credentials) with the `_FILE` variants, which
+keeps them out of the environment, `docker inspect` and the process list:
+
+| Secret | Plain | From a file |
+| --- | --- | --- |
+| Access token | `JCONSOLE_WEB_TOKEN` | `JCONSOLE_WEB_TOKEN_FILE` (`--token-file`) |
+| Password for `--target` JVMs | `JCONSOLE_WEB_JMX_PASSWORD` | `JCONSOLE_WEB_JMX_PASSWORD_FILE` (`--jmx-password-file`) |
+| OIDC client secret | `JCONSOLE_WEB_OIDC_CLIENT_SECRET` | `JCONSOLE_WEB_OIDC_CLIENT_SECRET_FILE` (`--oidc-client-secret-file`) |
+
+A secret file must be a regular file of at most 4 KiB; the trailing newline is removed. Setting both a secret and its
+file is an error rather than a guess. There is deliberately no command-line option for the JMX or OIDC secrets.
 
 ## Authentication
 
@@ -90,6 +127,35 @@ location / {
 JMX can run arbitrary code in the target JVM (for example through `DiagnosticCommand` or MLet), so treat write access
 like shell access. Defaults are deliberately tight: loopback only, authentication always on, no writes, no arbitrary
 JMX URLs. Put TLS in front when it leaves your machine (a reverse proxy), and see [SECURITY.md](SECURITY.md).
+
+- **Audit log**: sign-ins, failed sign-ins, writes (GC, attribute set, operation invoke, connect) and refused writes
+  are logged on standard error as `audit event=... user=... ip=...`. Written values are never logged, and client-supplied
+  text is reduced to printable ASCII so it cannot forge log lines.
+- **Deserialization**: JMX/RMI deserialize what the monitored JVM sends. A process-wide serial filter allows only JDK
+  management and RMI types, with depth, size and reference limits (`--no-serial-filter` turns it off; an existing
+  `-Djdk.serialFilter` is left alone).
+- **Typed connect URLs** (`--allow-connect`) are limited to `service:jmx:rmi:///jndi/rmi://host:port/name`; JNDI
+  (`ldap`, `dns`), `stub` and `iiop` forms are refused, and `--connect-allow-host` can pin the hosts. RMI lets the
+  *registry* name the host of the real connection, so pin hosts only if you also trust those registries.
+- **Local JVM list** shows only the main class or jar, never the arguments. Attaching to a local JVM starts its local
+  management agent (as JConsole does).
+- **Allowing users** by `--allowed-user` matches `preferred_username` or e-mail, which some identity providers let users
+  edit; prefer `--allowed-group` or `--allowed-email-domain`.
+- Everything a signed-in viewer can read is what JMX exposes: system properties and JVM arguments of the target can contain secrets.
+
+## Verifying a download
+
+Each release has the jar, a CycloneDX SBOM (`jconsole-web-X.Y.Z.cdx.json` and `.xml`) and `SHA256SUMS`:
+
+```sh
+sha256sum -c SHA256SUMS                                   # jar and SBOMs
+gh attestation verify jconsole-web-X.Y.Z.jar --repo hbenali/jconsole-web                  # build provenance
+gh attestation verify jconsole-web-X.Y.Z.jar --repo hbenali/jconsole-web \
+   --predicate-type https://cyclonedx.org/bom                                             # the SBOM bound to the jar
+```
+
+The jar has no third-party dependencies, which the SBOM records (zero components). The Docker images carry their own SBOM
+and provenance attestations (`docker buildx imagetools inspect hbenali/jconsoleweb:X.Y.Z`).
 
 ## Development
 

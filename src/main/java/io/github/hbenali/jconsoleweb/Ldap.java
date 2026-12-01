@@ -27,6 +27,12 @@ final class Ldap {
         if (!url.startsWith("ldaps://") && !url.startsWith("ldap://")) {
             throw new IllegalArgumentException("--ldap-url must start with ldaps:// or ldap://");
         }
+        if (url.startsWith("ldap://")) {
+            String host = url.substring(7).split("[:/]", 2)[0];
+            if (!host.equals("localhost") && !host.equals("127.0.0.1") && !host.equals("[::1]")) {
+                throw new IllegalArgumentException("--ldap-url ldap:// would send passwords in clear text; use ldaps://");
+            }
+        }
         if (!template.contains("{0}")) {
             throw new IllegalArgumentException("--ldap-dn-template must contain {0} for the user name, e.g. uid={0},ou=people,dc=example,dc=org");
         }

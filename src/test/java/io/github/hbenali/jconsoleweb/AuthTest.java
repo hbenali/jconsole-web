@@ -123,8 +123,10 @@ class AuthTest {
         assertEquals(401, get("/api/vms", "Authorization", ghost).statusCode());
         HttpResponse<String> ok = get("/api/vms", "Authorization", good);
         assertEquals(200, ok.statusCode());
-        // the verified login is remembered in a session cookie
-        assertEquals(200, get("/api/vms", "Cookie", cookieOf(ok)).statusCode());
+        // no server-side session is created for Basic clients (a polling client without a cookie jar would grow the
+        // session table without bound); a verified header is only cached briefly
+        assertTrue(ok.headers().allValues("Set-Cookie").isEmpty(), ok.headers().allValues("Set-Cookie").toString());
+        assertEquals(200, get("/api/vms", "Authorization", good).statusCode());
     }
 
     @Test

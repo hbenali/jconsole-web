@@ -594,7 +594,8 @@
     $('connectBtn').hidden = !state.info.allowConnect;
     $('gcBtn').hidden = !state.info.allowWrite;
     const vms = await loadVms();
-    const want = decodeURIComponent(location.hash.slice(1));
+    let want = '';
+    try { want = decodeURIComponent(location.hash.slice(1)); } catch (_) { /* malformed #fragment: ignore it */ }
     if (want && vms.some((v) => v.id === want)) { $('vm').value = want; selectVm(want); }
     else if (vms.some((v) => v.id === 'self')) { $('vm').value = 'self'; selectVm('self'); }
   }

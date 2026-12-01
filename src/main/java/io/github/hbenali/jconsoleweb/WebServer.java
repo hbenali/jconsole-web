@@ -22,7 +22,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.management.InstanceNotFoundException;
 import javax.management.MalformedObjectNameException;
@@ -30,8 +32,8 @@ import javax.management.ObjectName;
 
 /** HTTP layer: static UI, sign-in for every auth mode, JSON API, server-sent events. */
 final class WebServer {
-    static final String COOKIE = "jcw_session";
-    static final String OIDC_COOKIE = "jcw_oidc";
+    private static final String SESSION_NAME = "jcw_session";
+    private static final String OIDC_NAME = "jcw_oidc";
     private static final int MAX_BODY = 64 * 1024;
     private static final int MAX_STREAMS = 16;
     private static final Set<String> STATIC = Set.of("app.js", "style.css", "favicon.svg");
@@ -45,6 +47,9 @@ final class WebServer {
     private final Set<String> allowedOrigins = new HashSet<>();
     private final boolean enforceHost;
     private final boolean secureCookies;
+    /** __Host- cookies (Secure, Path=/, no Domain) cannot be set or overwritten by a sibling subdomain. */
+    private final String sessionCookieName;
+    private final String oidcCookieName;
     private HttpServer http;
     private ExecutorService pool;
 
@@ -66,6 +71,8 @@ final class WebServer {
             secure = "https".equals(u.getScheme());
         }
         this.secureCookies = secure;
+        this.sessionCookieName = (secure ? "__Host-" : "") + SESSION_NAME;
+        this.oidcCookieName = (secure ? "__Host-" : "") + OIDC_NAME;
         if (loopback) {
             allowedHosts.addAll(List.of("localhost", "127.0.0.1", "[::1]"));
         }
@@ -73,12 +80,20 @@ final class WebServer {
     }
 
     void start() throws IOException {
-        http = HttpServer.create(new InetSocketAddress(cfg.host, cfg.port), 0);
-        pool = Executors.newCachedThreadPool(r -> {
+        // Slow-client limits: give up on a request that is not fully received within 30 s (response time is left
+        // unlimited on purpose, live streams are long responses). Read when the first server is created.
+        System.setProperty("sun.net.httpserver.maxReqTime", "30");
+        System.setProperty("sun.net.httpserver.idleInterval", "30");
+        http = HttpServer.create(new InetSocketAddress(cfg.host, cfg.port), 128);
+        // A fixed pool with a bounded queue (a pool with a queue only grows past its core size once the queue is full):
+        // a flood of slow connections cannot create unbounded threads; excess work is dropped.
+        ThreadPoolExecutor tp = new ThreadPoolExecutor(64, 64, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>(1024), r -> {
             Thread t = new Thread(r, "http");
             t.setDaemon(true);
             return t;
-        });
+        }, new ThreadPoolExecutor.DiscardPolicy());
+        tp.allowCoreThreadTimeOut(true);
+        pool = tp;
         http.setExecutor(pool);
         http.createContext("/", this::handle);
         http.start();
@@ -118,8 +133,8 @@ final class WebServer {
         }
     }
 
-    private static String client(HttpExchange ex) {
-        return ex.getRemoteAddress().getAddress().getHostAddress();
+    private String client(HttpExchange ex) {
+        return auth.clientAddress(ex.getRemoteAddress().getAddress(), ex.getRequestHeaders());
     }
 
     private void route(HttpExchange ex) throws Exception {
@@ -137,8 +152,8 @@ final class WebServer {
                 text(ex, 403, "cross-origin request refused");
                 return;
             }
-            auth.endSession(sessionCookie(ex, COOKIE));
-            ex.getResponseHeaders().add("Set-Cookie", cookie(COOKIE, "", 0, "Strict"));
+            auth.endSession(sessionCookie(ex, sessionCookieName));
+            ex.getResponseHeaders().add("Set-Cookie", cookie(sessionCookieName, "", 0, "Strict"));
             redirect(ex, 303, "/");
             return;
         }
@@ -204,7 +219,7 @@ final class WebServer {
                     loginPage(ex, 401, "Wrong token.");
                     return;
                 }
-                ex.getResponseHeaders().add("Set-Cookie", cookie(COOKIE, auth.newSession(p), Auth.SESSION_MS / 1000, "Strict"));
+                ex.getResponseHeaders().add("Set-Cookie", cookie(sessionCookieName, auth.newSession(p), Auth.SESSION_MS / 1000, "Strict"));
                 redirect(ex, 302, "/");
                 return;
             }
@@ -242,22 +257,17 @@ final class WebServer {
             default:
                 break;
         }
-        Principal p = auth.fromSession(sessionCookie(ex, COOKIE));
+        Principal p = auth.fromSession(sessionCookie(ex, sessionCookieName));
         if (p != null) {
             return p;
         }
         String authz = ex.getRequestHeaders().getFirst("Authorization");
         if (auth.mode.equals("token") && authz != null && authz.regionMatches(true, 0, "Bearer ", 0, 7)
-                && auth.bearerOk(authz.substring(7).strip())) {
+                && auth.bearerOk(authz.substring(7).strip(), client(ex))) {
             return new Principal("token", auth.isAdmin("token", null));
         }
         if (auth.mode.equals("basic")) {
-            p = auth.verifyBasic(authz, client(ex));
-            if (p != null) {
-                // remember it, so the password hash is not recomputed on every request
-                ex.getResponseHeaders().add("Set-Cookie", cookie(COOKIE, auth.newSession(p), Auth.SESSION_MS / 1000, "Strict"));
-            }
-            return p;
+            return auth.verifyBasic(authz, client(ex));
         }
         return null;
     }
@@ -400,7 +410,7 @@ final class WebServer {
             }
             return;
         }
-        ex.getResponseHeaders().add("Set-Cookie", cookie(COOKIE, auth.newSession(p), Auth.SESSION_MS / 1000, "Strict"));
+        ex.getResponseHeaders().add("Set-Cookie", cookie(sessionCookieName, auth.newSession(p), Auth.SESSION_MS / 1000, "Strict"));
         if (form) {
             redirect(ex, 303, "/");
         } else {
@@ -441,10 +451,18 @@ final class WebServer {
     }
 
     private void oidcLogin(HttpExchange ex) throws IOException {
+        // each start stores a pending login: count them per client so one client cannot fill the table
+        String ip = "oidc:" + client(ex);
+        if (auth.throttle.blocked(ip)) {
+            ex.getResponseHeaders().set("Retry-After", "60");
+            text(ex, 429, "too many sign-in attempts, wait a minute");
+            return;
+        }
+        auth.throttle.fail(ip);
         try {
             Oidc.Login l = auth.oidc.begin();
             // Lax so the browser sends it back on the redirect from the identity provider
-            ex.getResponseHeaders().add("Set-Cookie", cookie(OIDC_COOKIE, l.state(), 600, "Lax"));
+            ex.getResponseHeaders().add("Set-Cookie", cookie(oidcCookieName, l.state(), 600, "Lax"));
             redirect(ex, 302, l.redirectUrl());
         } catch (Oidc.OidcException e) {
             text(ex, 502, "sign-in is unavailable: " + e.getMessage());
@@ -455,8 +473,8 @@ final class WebServer {
         URI uri = ex.getRequestURI();
         String state = queryParam(uri, "state");
         String code = queryParam(uri, "code");
-        String bound = sessionCookie(ex, OIDC_COOKIE);
-        ex.getResponseHeaders().add("Set-Cookie", cookie(OIDC_COOKIE, "", 0, "Lax"));
+        String bound = sessionCookie(ex, oidcCookieName);
+        ex.getResponseHeaders().add("Set-Cookie", cookie(oidcCookieName, "", 0, "Lax"));
         if (queryParam(uri, "error") != null) {
             text(ex, 403, "the identity provider refused the sign-in");
             return;
@@ -468,14 +486,16 @@ final class WebServer {
         }
         try {
             String name = auth.oidc.authorize(auth.oidc.complete(code, state));
+            Audit.event("login", name, client(ex), "mode=oidc");
             Principal p = new Principal(name, auth.isAdmin(name, null));
-            ex.getResponseHeaders().add("Set-Cookie", cookie(COOKIE, auth.newSession(p), Auth.SESSION_MS / 1000, "Strict"));
+            ex.getResponseHeaders().add("Set-Cookie", cookie(sessionCookieName, auth.newSession(p), Auth.SESSION_MS / 1000, "Strict"));
             // A page that navigates by itself, instead of a redirect: the session cookie is Strict and
             // a redirect chain that began on the identity provider's site would not carry it.
             send(ex, 200, "text/html; charset=utf-8",
                     ("<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"0;url=/\">"
                             + "<title>Signing in</title><a href=\"/\">Continue</a>").getBytes(StandardCharsets.UTF_8));
         } catch (Oidc.OidcException e) {
+            Audit.event("login-failed", "-", client(ex), "mode=oidc reason=" + e.getMessage());
             text(ex, 403, e.getMessage());
         }
     }
@@ -520,7 +540,9 @@ final class WebServer {
 
     private void connectDynamic(HttpExchange ex, Principal who) throws Exception {
         requireAdmin(who);
+        requireJson(ex);
         Map<String, Object> body = jsonBody(ex);
+        audit(ex, who, "connect", "url=" + str(body, "url"));
         String id = targets.addDynamic(str(body, "name"), str(body, "url"));
         try {
             targets.getWithCredentials(id, str(body, "user"), str(body, "password"));
@@ -550,8 +572,13 @@ final class WebServer {
             json(ex, 405, Json.obj("error", "method not allowed"));
             return;
         }
-        if (post && !what.equals("connect")) {
-            requireWrite(ex, who);
+        if (post) {
+            try {
+                requireWrite(ex, who);
+            } catch (Targets.TargetException e) {
+                audit(ex, who, "write-denied", "vm=" + id + " action=" + what + " reason=" + e.getMessage());
+                throw e;
+            }
         }
         Targets.Conn c = targets.get(id);
         try {
@@ -579,14 +606,17 @@ final class WebServer {
             } else if (get && what.equals("mbean")) {
                 json(ex, 200, MBeans.detail(c.mbs, objectName(queryParam(ex.getRequestURI(), "name"))));
             } else if (post && what.equals("gc")) {
+                audit(ex, who, "write", "vm=" + id + " action=gc");
                 Metrics.gc(c.mbs);
                 json(ex, 200, Json.obj("ok", true));
             } else if (post && what.equals("attribute")) {
                 Map<String, Object> b = jsonBody(ex);
+                audit(ex, who, "write", "vm=" + id + " action=set-attribute mbean=" + str(b, "name") + " attribute=" + str(b, "attribute"));
                 Object v = MBeans.setAttribute(c.mbs, objectName(str(b, "name")), str(b, "attribute"), b.get("value"));
                 json(ex, 200, Json.obj("value", v));
             } else if (post && what.equals("invoke")) {
                 Map<String, Object> b = jsonBody(ex);
+                audit(ex, who, "write", "vm=" + id + " action=invoke mbean=" + str(b, "name") + " operation=" + str(b, "operation"));
                 Object r = MBeans.invoke(c.mbs, objectName(str(b, "name")), str(b, "operation"),
                         b.get("signature") instanceof List<?> l ? l : null, b.get("params") instanceof List<?> l ? l : null);
                 json(ex, 200, Json.obj("result", r));
@@ -610,6 +640,17 @@ final class WebServer {
     private void requireAdmin(Principal who) throws Targets.TargetException {
         if (!who.admin()) {
             throw new Targets.TargetException(403, "your account is read-only", null);
+        }
+    }
+
+    private void audit(HttpExchange ex, Principal who, String type, String detail) {
+        Audit.event(type, who.name(), client(ex), detail);
+    }
+
+    private void requireJson(HttpExchange ex) throws Targets.TargetException {
+        String ct = String.valueOf(ex.getRequestHeaders().getFirst("Content-Type")).toLowerCase(Locale.ROOT);
+        if (!ct.startsWith("application/json")) {
+            throw new Targets.TargetException(415, "Content-Type must be application/json", null);
         }
     }
 

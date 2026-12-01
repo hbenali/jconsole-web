@@ -54,11 +54,6 @@ final class Auth {
         this.oidc = mode.equals("oidc") ? new Oidc(cfg, cfg.oidcClientSecret) : null;
     }
 
-    /** Whether the mode keeps a server-side session behind a cookie. */
-    boolean usesSessions() {
-        return mode.equals("token") || mode.equals("form") || mode.equals("oidc") || mode.equals("basic");
-    }
-
     boolean canSignOut() {
         return mode.equals("token") || mode.equals("form") || mode.equals("oidc");
     }
@@ -113,15 +108,25 @@ final class Auth {
             throw new AuthException(429, "too many failed attempts, wait a minute");
         }
         if (candidate != null && tokenDigest != null && MessageDigest.isEqual(sha256(candidate), tokenDigest)) {
+            Audit.event("login", "token", client, "mode=token");
             return new Principal("token", isAdmin("token", null));
         }
         throttle.fail("ip:" + client);
+        Audit.event("login-failed", "-", client, "mode=token");
         return null;
     }
 
-    /** Bearer token on API calls (token mode only); does not count failures to keep probes cheap to ignore. */
-    boolean bearerOk(String candidate) {
-        return tokenDigest != null && MessageDigest.isEqual(sha256(candidate), tokenDigest);
+    /** Bearer token on API calls (token mode only). Wrong tokens count as failures, like the sign-in form. */
+    boolean bearerOk(String candidate, String client) throws AuthException {
+        if (throttle.blocked("ip:" + client)) {
+            throw new AuthException(429, "too many failed attempts, wait a minute");
+        }
+        if (tokenDigest != null && MessageDigest.isEqual(sha256(candidate), tokenDigest)) {
+            return true;
+        }
+        throttle.fail("ip:" + client);
+        Audit.event("login-failed", "-", client, "mode=token-bearer");
+        return false;
     }
 
     /** Form and basic modes: users file first, then LDAP. */
@@ -131,6 +136,7 @@ final class Auth {
         }
         String ukey = "user:" + user.toLowerCase(Locale.ROOT);
         if (throttle.blocked("ip:" + client, ukey)) {
+            Audit.event("login-blocked", user, client, "mode=" + mode);
             throw new AuthException(429, "too many failed attempts, wait a minute");
         }
         char[] pw = password.toCharArray();
@@ -138,24 +144,55 @@ final class Auth {
             if (users.configured()) {
                 UserStore.Entry e = users.verify(user, pw);
                 if (e != null) {
+                    Audit.event("login", user, client, "mode=" + mode + " source=users-file");
                     return new Principal(user, isAdmin(user, e.admin()));
                 }
             }
             if (ldap.configured() && ldap.bind(user, pw)) {
+                Audit.event("login", user, client, "mode=" + mode + " source=ldap");
                 return new Principal(user, isAdmin(user, null));
             }
         } finally {
             java.util.Arrays.fill(pw, '\0');
         }
         throttle.fail("ip:" + client, ukey);
+        Audit.event("login-failed", user, client, "mode=" + mode);
         throw new AuthException(401, "wrong user name or password");
     }
 
-    /** Basic mode: parses the Authorization header. Null when it is absent or not Basic. */
+    private record Cached(Principal who, long expires) {}
+
+    private final Map<String, Cached> basicCache = new ConcurrentHashMap<>();
+    private static final long BASIC_CACHE_MS = 60_000;
+
+    /**
+     * Basic mode: parses the Authorization header. Null when it is absent or not Basic. A successful check is
+     * remembered for a minute under the hash of the header, so polling clients do not pay for PBKDF2 on every request
+     * and no server-side session is created for them.
+     */
     Principal verifyBasic(String header, String client) throws AuthException {
         if (header == null || !header.regionMatches(true, 0, "Basic ", 0, 6)) {
             return null;
         }
+        String key = Base64.getEncoder().encodeToString(sha256(header));
+        long now = System.currentTimeMillis();
+        Cached c = basicCache.get(key);
+        if (c != null && c.expires > now) {
+            return c.who;
+        }
+        Principal p = checkBasic(header, client);
+        if (p != null) {
+            if (basicCache.size() > 1000) {
+                basicCache.values().removeIf(x -> x.expires < now);
+            }
+            if (basicCache.size() <= 1000) {
+                basicCache.put(key, new Cached(p, now + BASIC_CACHE_MS));
+            }
+        }
+        return p;
+    }
+
+    private Principal checkBasic(String header, String client) throws AuthException {
         String decoded;
         try {
             decoded = new String(Base64.getDecoder().decode(header.substring(6).strip()), StandardCharsets.UTF_8);
@@ -171,14 +208,7 @@ final class Auth {
 
     /** Header mode: the user name set by a trusted reverse proxy. */
     Principal fromHeader(InetAddress remote, com.sun.net.httpserver.Headers headers) throws AuthException {
-        boolean trusted = false;
-        for (Cidr c : proxies) {
-            if (c.contains(remote)) {
-                trusted = true;
-                break;
-            }
-        }
-        if (!trusted) {
+        if (!isProxy(remote)) {
             throw new AuthException(403, "requests must come through the trusted reverse proxy");
         }
         List<String> values = headers.get(cfg.authHeader);
@@ -196,6 +226,46 @@ final class Auth {
             throw new AuthException(403, "your account is not allowed to use this console");
         }
         return new Principal(v, isAdmin(v, null));
+    }
+
+    /**
+     * The address to count failed logins against. Behind a trusted proxy that is the nearest address in
+     * X-Forwarded-For that is not itself a trusted proxy (so a client cannot pick its own key by sending the header);
+     * otherwise the peer address.
+     */
+    String clientAddress(InetAddress peer, com.sun.net.httpserver.Headers headers) {
+        if (!isProxy(peer)) {
+            return peer.getHostAddress();
+        }
+        List<String> xff = headers.get("X-Forwarded-For");
+        if (xff == null || xff.isEmpty()) {
+            return peer.getHostAddress();
+        }
+        String[] hops = String.join(",", xff).split(",");
+        for (int i = hops.length - 1; i >= 0; i--) {
+            String h = hops[i].strip();
+            if (!h.matches("[0-9A-Fa-f:.]{2,45}")) {
+                return peer.getHostAddress(); // not an address literal: do not trust it
+            }
+            try {
+                InetAddress a = InetAddress.getByName(h);
+                if (!isProxy(a)) {
+                    return a.getHostAddress();
+                }
+            } catch (java.net.UnknownHostException e) {
+                return peer.getHostAddress();
+            }
+        }
+        return peer.getHostAddress();
+    }
+
+    boolean isProxy(InetAddress a) {
+        for (Cidr c : proxies) {
+            if (c.contains(a)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static byte[] sha256(String s) {
