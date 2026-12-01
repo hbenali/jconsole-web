@@ -1,6 +1,6 @@
 # Build the jar first (mvn -B package -DskipTests); the image only packages it,
 # so CI and local builds ship the exact jar that was tested.
-FROM eclipse-temurin:21-jre-alpine@sha256:5d7689f47d670aca766b9503a70bccc2d73b4eb9221ae8f714ae958313c4ce70
+FROM azul/zulu-openjdk-alpine:25-jre-latest@sha256:1ab53946e2808c9f4e9cafba116ee54e99f5032e7cf8897d17297b2ff43eed94
 
 ARG VERSION=0.0.0-dev
 ARG REVISION=""
