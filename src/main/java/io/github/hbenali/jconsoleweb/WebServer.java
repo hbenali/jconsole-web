@@ -36,7 +36,7 @@ final class WebServer {
     private static final String OIDC_NAME = "jcw_oidc";
     private static final int MAX_BODY = 64 * 1024;
     private static final int MAX_STREAMS = 16;
-    private static final Set<String> STATIC = Set.of("app.js", "theme.js", "style.css", "favicon.svg");
+    private static final Set<String> STATIC = Set.of("app.js", "theme.js", "login.js", "style.css", "favicon.svg");
 
     private final Config cfg;
     private final Targets targets;
@@ -205,25 +205,6 @@ final class WebServer {
 
     /** The page at "/": the app when signed in, otherwise whatever the mode needs to sign in. */
     private void index(HttpExchange ex) throws Exception {
-        if (auth.mode.equals("token")) {
-            String q = queryParam(ex.getRequestURI(), "token");
-            if (q != null) {
-                Principal p;
-                try {
-                    p = auth.verifyToken(q, client(ex));
-                } catch (AuthException e) {
-                    text(ex, e.status, e.getMessage());
-                    return;
-                }
-                if (p == null) {
-                    loginPage(ex, 401, "Wrong token.");
-                    return;
-                }
-                ex.getResponseHeaders().add("Set-Cookie", cookie(sessionCookieName, auth.newSession(p), Auth.SESSION_MS / 1000, "Strict"));
-                redirect(ex, 302, "/");
-                return;
-            }
-        }
         Principal who;
         try {
             who = principal(ex);
@@ -306,6 +287,11 @@ final class WebServer {
         Headers h = ex.getRequestHeaders();
         String origin = h.getFirst("Origin");
         if (origin != null) {
+            if (origin.equals("null")) {
+                // Browsers send "Origin: null" for form posts made under Referrer-Policy: no-referrer. Only the
+                // browser-set Sec-Fetch-Site tells those apart from a post by another site (sandboxed iframe, data: page).
+                return "same-origin".equals(h.getFirst("Sec-Fetch-Site"));
+            }
             if (allowedOrigins.contains(origin.toLowerCase(Locale.ROOT))) {
                 return true;
             }

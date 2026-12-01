@@ -2,6 +2,7 @@ package io.github.hbenali.jconsoleweb;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -420,6 +421,7 @@ class AuthTest {
         idp.claims.put("aud", "jcw-client");
         idp.claims.put("preferred_username", "frank");
         idp.claims.put("email", "frank@example.org");
+        idp.claims.put("email_verified", true);
         int port;
         try (java.net.ServerSocket s = new java.net.ServerSocket(0, 0, InetAddress.getByName("127.0.0.1"))) {
             port = s.getLocalPort();
@@ -436,5 +438,99 @@ class AuthTest {
         server.start();
         base = "http://127.0.0.1:" + server.port();
         return idp;
+    }
+
+    // ---- fixes from the AI scan (0.3.1) -------------------------------------------
+
+    @Test
+    void oidcEmailMustBeVerifiedNotMerelyNotUnverified() throws Exception {
+        FakeIdp idp = idpAt("--allowed-email-domain", "example.org");
+        try {
+            idp.claims.remove("email_verified"); // a provider that never says: not a yes
+            assertEquals(403, oidcCallback(idp, "good-code", false).statusCode());
+            idp.claims.put("email_verified", false);
+            assertEquals(403, oidcCallback(idp, "good-code", false).statusCode());
+            idp.claims.put("email_verified", true);
+            assertEquals(200, oidcCallback(idp, "good-code", false).statusCode());
+        } finally {
+            idp.srv.stop(0);
+        }
+    }
+
+    @Test
+    void oidcUnverifiedEmailIsNotUsedAsTheIdentity() throws Exception {
+        // no preferred_username: the identity used to fall back to the (unverified) e-mail, which an --allowed-user or
+        // --admin-user entry could then match
+        FakeIdp idp = idpAt("--allowed-user", "boss@example.org", "--allow-write", "--admin-user", "boss@example.org");
+        try {
+            idp.claims.remove("preferred_username");
+            idp.claims.put("email", "boss@example.org");
+            idp.claims.put("email_verified", false);
+            idp.claims.put("sub", "attacker-subject");
+            assertEquals(403, oidcCallback(idp, "good-code", false).statusCode());
+            idp.claims.remove("email_verified");
+            assertEquals(403, oidcCallback(idp, "good-code", false).statusCode());
+            idp.claims.put("email_verified", true);
+            HttpResponse<String> ok = oidcCallback(idp, "good-code", false);
+            assertEquals(200, ok.statusCode());
+            assertTrue(get("/api/info", "Cookie", cookieOf(ok)).body().contains("\"user\":\"boss@example.org\""));
+        } finally {
+            idp.srv.stop(0);
+        }
+    }
+
+    private static String cookieFor(HttpResponse<?> loginResponse) {
+        return cookieOf(loginResponse);
+    }
+
+    @Test
+    void formSessionEndsWhenTheUsersFileEntryIsRemoved() throws Exception {
+        Path f = usersFile();
+        start("--auth", "form", "--users-file", f.toString());
+        String cookie = cookieFor(post("/login", "username=bob&password=bob-password-1", "Content-Type", FORM));
+        assertEquals(200, get("/api/info", "Cookie", cookie).statusCode());
+        Files.writeString(f, "alice:" + Passwords.hash("alice-password".toCharArray()) + ":admin\n");
+        Files.setLastModifiedTime(f, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 10_000));
+        assertEquals(401, get("/api/info", "Cookie", cookie).statusCode(), "a removed user keeps no session");
+    }
+
+    @Test
+    void formSessionEndsWhenThePasswordChangesAndFollowsRoleChanges() throws Exception {
+        Path f = usersFile();
+        start("--auth", "form", "--users-file", f.toString(), "--allow-write");
+        String alice = cookieFor(post("/login", "username=alice&password=alice-password", "Content-Type", FORM));
+        assertTrue(get("/api/info", "Cookie", alice).body().contains("\"allowWrite\":true"));
+        // demoted (same password hash, new role): the existing session loses write access at once
+        String sameHash = Files.readAllLines(f).stream().filter(l -> l.startsWith("alice:")).findFirst().orElseThrow().split(":")[1];
+        Files.writeString(f, "alice:" + sameHash + ":viewer\n");
+        Files.setLastModifiedTime(f, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 10_000));
+        HttpResponse<String> info = get("/api/info", "Cookie", alice);
+        assertEquals(200, info.statusCode());
+        assertTrue(info.body().contains("\"allowWrite\":false"), info.body());
+        // new password (a fresh hash): the old session is gone
+        Files.writeString(f, "alice:" + Passwords.hash("another-password".toCharArray()) + ":viewer\n");
+        Files.setLastModifiedTime(f, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 20_000));
+        assertEquals(401, get("/api/info", "Cookie", alice).statusCode());
+    }
+
+    @Test
+    void ldapSignInKeepsAnExplicitViewerRoleFromTheUsersFile() throws Exception {
+        Path f = usersFile(); // bob is a viewer here
+        List<String> a = new ArrayList<>(List.of("-p", "0", "--no-local", "--auth", "form", "--users-file", f.toString(),
+                "--ldap-url", "ldaps://ldap.example.org", "--ldap-dn-template", "uid={0},dc=example,dc=org", "--allow-write"));
+        Config cfg = Config.parse(a.toArray(new String[0]), Map.of());
+        cfg.validate();
+        Auth auth = new Auth(cfg);
+        auth.ldap = new Ldap("ldaps://ldap.example.org", "uid={0},dc=example,dc=org") {
+            @Override
+            boolean bind(String user, char[] password) {
+                return true; // the directory accepts any password
+            }
+        };
+        Auth.Principal bob = auth.verifyPassword("bob", "not-the-file-password", "10.0.0.1");
+        assertNotNull(bob);
+        assertFalse(bob.admin(), "the file says viewer; LDAP accepting the password must not promote bob");
+        Auth.Principal carol = auth.verifyPassword("carol", "whatever-pass", "10.0.0.2"); // only in the directory
+        assertTrue(carol.admin(), "users the file does not mention keep the --admin-user rules (all, here)");
     }
 }

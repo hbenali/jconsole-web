@@ -7,7 +7,7 @@ import javax.naming.NamingException;
 import javax.naming.directory.InitialDirContext;
 
 /** Password check by simple bind against an LDAP server: the DN is built from a template. */
-final class Ldap {
+class Ldap {
     private final String url;
     private final String dnTemplate;
 

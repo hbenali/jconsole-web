@@ -75,7 +75,7 @@ public final class Main {
         switch (cfg.auth) {
             case "token" -> {
                 if (cfg.tokenGenerated) {
-                    System.out.println("Open http://" + hostPart + ":" + server.port() + "/?token=" + cfg.token);
+                    System.out.println("Open http://" + hostPart + ":" + server.port() + "/#token=" + cfg.token);
                 } else {
                     System.out.println("Sign in with the configured token.");
                 }

@@ -22,6 +22,7 @@ JMX can run arbitrary code in the JVM it manages, so **write access is shell acc
 - Terminate TLS at the proxy; give jconsole-web `--public-url https://...` so cookies are `Secure` and OIDC redirects are right.
 - Keep the original `Host` (`proxy_set_header Host $host`) and add it with `--allowed-host`, or list the origin with `--allowed-origin`.
 - Turn response buffering off for `/api/vms/*/stream` (server-sent events).
+- Have the proxy **append** to `X-Forwarded-For` (`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` in nginx) and list it in `--trusted-proxy`: failed sign-ins are rate limited per client address, taken from the right-most entry that is not a trusted proxy. A proxy that forwards the client's header unchanged lets a client choose its address.
 - In `header` mode the proxy must **overwrite** the user header, never forward the client's, and must be the only way to reach the port (`--trusted-proxy` enforces the peer address).
 
 ### OpenID Connect
@@ -29,6 +30,15 @@ JMX can run arbitrary code in the JVM it manages, so **write access is shell acc
 Register `https://your-host/oidc/callback` as a redirect URI, give the client id with `--oidc-client-id` and the secret (if
 any) in `JCONSOLE_WEB_OIDC_CLIENT_SECRET`. Always restrict who may sign in (`--allowed-group`, `--allowed-email-domain`,
 `--allowed-user`): without a restriction every account of the provider would get in, so the server refuses to start.
+An e-mail address counts only when the ID token says `email_verified: true` (absent means not verified); for providers that never send it use groups or `--oidc-user-claim`.
+
+### Roles and sessions
+
+With `--allow-write` an explicit `admin` / `viewer` in the users file wins over `--admin-user` for that name, also when LDAP accepted the password. A form session follows the users file: a removed user, a new password or a new role applies on the next request.
+
+### Token links
+
+The printed link is `http://host:port/#token=...`. The token is in the URL fragment, which is never sent to the server or a proxy, and the page removes it from the address bar before it signs in. `/?token=...` is not accepted.
 
 ## Docker and Kubernetes secrets
 

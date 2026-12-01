@@ -82,6 +82,16 @@ final class UserStore {
         return Passwords.verify(e.hash(), password) ? e : null;
     }
 
+    /** The current entry for a name (the file is re-read when it changed), or null when the user is gone. */
+    Entry find(String user) {
+        try {
+            reload();
+        } catch (IllegalArgumentException e) {
+            // keep the last good version
+        }
+        return users.get(user);
+    }
+
     int size() {
         return users.size();
     }

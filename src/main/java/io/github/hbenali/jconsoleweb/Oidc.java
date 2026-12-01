@@ -157,12 +157,22 @@ final class Oidc {
 
     /** Applies --allowed-user / --allowed-email-domain / --allowed-group; returns the display name. */
     String authorize(Map<String, Object> claims) throws OidcException {
-        String name = firstString(claims, cfg.oidcUserClaim, "preferred_username", "email", "sub");
+        // an e-mail address only counts when the provider says it verified it (a missing claim is not a yes)
+        boolean emailVerified = Boolean.TRUE.equals(claims.get("email_verified"));
+        String name = null;
+        for (String n : new String[] {cfg.oidcUserClaim, "preferred_username", "email", "sub"}) {
+            if (n == null || ("email".equals(n) && !emailVerified)) {
+                continue;
+            }
+            if (claims.get(n) instanceof String s && !s.isBlank()) {
+                name = s;
+                break;
+            }
+        }
         if (name == null) {
             throw new OidcException("the ID token has no usable user name");
         }
-        String email = claims.get("email") instanceof String e && !Boolean.FALSE.equals(claims.get("email_verified"))
-                ? e.toLowerCase(Locale.ROOT) : null;
+        String email = claims.get("email") instanceof String e && emailVerified ? e.toLowerCase(Locale.ROOT) : null;
         boolean ok = false;
         if (cfg.allowedUsers.contains(name.toLowerCase(Locale.ROOT)) || (email != null && cfg.allowedUsers.contains(email))) {
             ok = true;

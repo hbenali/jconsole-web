@@ -18,11 +18,18 @@ final class Values {
 
     private Values() {}
 
+    /** Upper bound on the values of one conversion, however the structure is shaped or shared. */
+    private static final int MAX_NODES = 20_000;
+    private static final String TOO_LARGE = "(truncated: too large)";
+
     static Object toJson(Object v) {
-        return toJson(v, 0);
+        return toJson(v, 0, new int[] {MAX_NODES});
     }
 
-    private static Object toJson(Object v, int depth) {
+    private static Object toJson(Object v, int depth, int[] budget) {
+        if (--budget[0] < 0) {
+            return TOO_LARGE;
+        }
         if (v == null || v instanceof Boolean || v instanceof Number) {
             return v;
         }
@@ -38,7 +45,7 @@ final class Values {
         if (v instanceof CompositeData cd) {
             Map<String, Object> m = new LinkedHashMap<>();
             for (String k : cd.getCompositeType().keySet()) {
-                m.put(k, toJson(cd.get(k), depth + 1));
+                m.put(k, toJson(cd.get(k), depth + 1, budget));
             }
             return m;
         }
@@ -48,27 +55,35 @@ final class Values {
                 if (rows.size() >= MAX_ITEMS) {
                     break;
                 }
-                rows.add(toJson(row, depth + 1));
+                rows.add(toJson(row, depth + 1, budget));
             }
             return rows;
         }
         if (v instanceof Map<?, ?> m) {
             Map<String, Object> out = new LinkedHashMap<>();
             for (Map.Entry<?, ?> e : m.entrySet()) {
+                if (budget[0] <= 0) {
+                    out.put("...", TOO_LARGE);
+                    break;
+                }
                 if (out.size() >= MAX_ITEMS) {
                     break;
                 }
-                out.put(String.valueOf(e.getKey()), toJson(e.getValue(), depth + 1));
+                out.put(String.valueOf(e.getKey()), toJson(e.getValue(), depth + 1, budget));
             }
             return out;
         }
         if (v instanceof Collection<?> c) {
             List<Object> out = new ArrayList<>();
             for (Object o : c) {
+                if (budget[0] <= 0) {
+                    out.add(TOO_LARGE);
+                    break;
+                }
                 if (out.size() >= MAX_ITEMS) {
                     break;
                 }
-                out.add(toJson(o, depth + 1));
+                out.add(toJson(o, depth + 1, budget));
             }
             return out;
         }
@@ -76,7 +91,11 @@ final class Values {
             int n = Math.min(Array.getLength(v), MAX_ITEMS);
             List<Object> out = new ArrayList<>(n);
             for (int i = 0; i < n; i++) {
-                out.add(toJson(Array.get(v, i), depth + 1));
+                if (budget[0] <= 0) {
+                    out.add(TOO_LARGE);
+                    break;
+                }
+                out.add(toJson(Array.get(v, i), depth + 1, budget));
             }
             return out;
         }

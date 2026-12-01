@@ -13,8 +13,16 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /** Who is calling: sessions, token, password, trusted-proxy header and OIDC identities. */
 final class Auth {
-    /** A signed-in user. {@code admin} may write when --allow-write is on. */
-    record Principal(String name, boolean admin) {}
+    /**
+     * A signed-in user. {@code admin} may write when --allow-write is on. {@code credential} is the users-file hash a
+     * form sign-in was checked against (null for other sign-ins): such a session is only honoured while that user
+     * still exists with the same hash.
+     */
+    record Principal(String name, boolean admin, String credential) {
+        Principal(String name, boolean admin) {
+            this(name, admin, null);
+        }
+    }
 
     /** A failure with an HTTP status and a message that is safe to show. */
     static final class AuthException extends Exception {
@@ -34,7 +42,7 @@ final class Auth {
     final String mode;
     final Throttle throttle = new Throttle();
     final UserStore users;
-    final Ldap ldap;
+    Ldap ldap; // replaceable in tests
     final Oidc oidc; // null unless --auth oidc
     private final byte[] tokenDigest;
     private final List<Cidr> proxies = new ArrayList<>();
@@ -91,7 +99,20 @@ final class Auth {
             sessions.remove(id);
             return null;
         }
-        return s.who;
+        Principal p = s.who;
+        if (p.credential() != null) {
+            // a users-file sign-in lives only as long as its entry: removed user, new password or new role take effect now
+            UserStore.Entry e = users.find(p.name());
+            if (e == null || !e.hash().equals(p.credential())) {
+                sessions.remove(id);
+                return null;
+            }
+            boolean admin = isAdmin(p.name(), e.admin());
+            if (admin != p.admin()) {
+                return new Principal(p.name(), admin, p.credential());
+            }
+        }
+        return p;
     }
 
     void endSession(String id) {
@@ -145,12 +166,14 @@ final class Auth {
                 UserStore.Entry e = users.verify(user, pw);
                 if (e != null) {
                     Audit.event("login", user, client, "mode=" + mode + " source=users-file");
-                    return new Principal(user, isAdmin(user, e.admin()));
+                    return new Principal(user, isAdmin(user, e.admin()), e.hash());
                 }
             }
             if (ldap.configured() && ldap.bind(user, pw)) {
                 Audit.event("login", user, client, "mode=" + mode + " source=ldap");
-                return new Principal(user, isAdmin(user, null));
+                // an explicit role in the users file also applies when the password was accepted by LDAP
+                UserStore.Entry fileEntry = users.configured() ? users.find(user) : null;
+                return new Principal(user, isAdmin(user, fileEntry == null ? null : fileEntry.admin()));
             }
         } finally {
             java.util.Arrays.fill(pw, '\0');

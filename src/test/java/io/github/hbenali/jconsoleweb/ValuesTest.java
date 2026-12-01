@@ -47,6 +47,22 @@ class ValuesTest {
     }
 
     @Test
+    void sharedReferencesCannotExpandWithoutBound() {
+        // six levels of 500 references to the same next level: tiny when serialized, 500^6 values when expanded
+        Object level = new Object[] {"leaf"};
+        for (int d = 0; d < 6; d++) {
+            Object[] next = new Object[500];
+            java.util.Arrays.fill(next, level);
+            level = next;
+        }
+        long t = System.nanoTime();
+        String json = Json.write(Values.toJson(level));
+        assertTrue(json.length() < 2_000_000, "output stays bounded, was " + json.length());
+        assertTrue(json.contains("too large"), "the cut is visible to the reader");
+        assertTrue((System.nanoTime() - t) / 1_000_000 < 5_000, "and it is quick");
+    }
+
+    @Test
     void toJsonBoundsSizeAndDepth() {
         assertEquals(5, Values.toJson(5));
         assertEquals("S", Values.toJson('S'));

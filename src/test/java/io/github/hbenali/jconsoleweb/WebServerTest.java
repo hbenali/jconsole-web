@@ -88,15 +88,39 @@ class WebServerTest {
     }
 
     @Test
-    void tokenInUrlSetsAHardenedCookie() throws Exception {
+    void tokenInTheQueryStringNoLongerSignsIn() throws Exception {
+        // the token used to be accepted in /?token=..., which lands in history, proxy logs and Referer headers
         HttpResponse<String> r = get("/?token=" + TOKEN);
-        assertEquals(302, r.statusCode());
+        assertEquals(200, r.statusCode());
+        assertTrue(r.headers().firstValue("Set-Cookie").isEmpty(), "no session from a query string");
+        assertTrue(r.body().contains("action=\"/login\""), "still the sign-in page");
+    }
+
+    @Test
+    void formPostWithOriginNullIsAcceptedOnlyWhenTheBrowserSaysSameOrigin() throws Exception {
+        // Chrome and Firefox send "Origin: null" for same-origin form posts when Referrer-Policy is no-referrer, so the
+        // sign-in form was refused in real browsers; a post from another site must still be refused
+        String form = "application/x-www-form-urlencoded";
+        assertEquals(303, post("/login", "token=" + TOKEN, "Content-Type", form, "Origin", "null", "Sec-Fetch-Site", "same-origin").statusCode());
+        assertEquals(403, post("/login", "token=" + TOKEN, "Content-Type", form, "Origin", "null", "Sec-Fetch-Site", "cross-site").statusCode());
+        assertEquals(403, post("/login", "token=" + TOKEN, "Content-Type", form, "Origin", "null").statusCode());
+        assertEquals(403, post("/login", "token=" + TOKEN, "Content-Type", form, "Origin", "http://evil.example", "Sec-Fetch-Site", "same-origin").statusCode());
+    }
+
+    @Test
+    void signInFormSetsAHardenedCookieAndLoginScriptIsServed() throws Exception {
+        HttpResponse<String> js = get("/login.js");
+        assertEquals(200, js.statusCode());
+        assertTrue(js.body().contains("#token="), "the fragment sign-in script");
+        assertTrue(get("/").body().contains("/login.js"));
+        HttpResponse<String> r = post("/login", "token=" + TOKEN, "Content-Type", "application/x-www-form-urlencoded");
+        assertEquals(303, r.statusCode());
         String c = r.headers().firstValue("Set-Cookie").orElseThrow();
         assertTrue(c.contains("HttpOnly") && c.contains("SameSite=Strict"), c);
         String cookie = c.substring(0, c.indexOf(';'));
         assertEquals(200, get("/api/info", "Cookie", cookie).statusCode());
         assertTrue(get("/", "Cookie", cookie).body().contains("tab-overview"));
-        assertEquals(401, get("/?token=nope-nope-nope").statusCode());
+        assertEquals(401, post("/login", "token=nope-nope-nope", "Content-Type", "application/x-www-form-urlencoded").statusCode());
     }
 
     @Test

@@ -21,7 +21,7 @@
 mvn -B package -DskipTests
 java -jar target/jconsole-web-*.jar
 # jconsole-web 0.1.0 listening on http://127.0.0.1:8080/
-# Open http://127.0.0.1:8080/?token=...   (a token is generated and printed)
+# Open http://127.0.0.1:8080/#token=...   (a token is generated and printed)
 ```
 
 Docker (Docker Hub or GHCR):
@@ -38,7 +38,7 @@ Compose with Docker secrets, so the token is neither in the environment nor in `
 ```yaml
 services:
   jconsole-web:
-    image: hbenali/jconsoleweb:0.3.0
+    image: hbenali/jconsoleweb:0.3.1
     ports: ["127.0.0.1:8080:8080"]
     environment:
       JCONSOLE_WEB_TOKEN_FILE: /run/secrets/jcw_token
@@ -112,14 +112,27 @@ every state-changing request, JSON-only write API, failed-login limiting, Host-h
 
 | Mode | How it works |
 | --- | --- |
-| `token` | One shared token: `--token`, `--token-file`, env `JCONSOLE_WEB_TOKEN`, or generated at startup. Sign in at `/?token=...` or the form; API clients send `Authorization: Bearer`. |
+| `token` | One shared token: `--token`, `--token-file`, env `JCONSOLE_WEB_TOKEN`, or generated at startup. Sign in with the form, or with the printed link `http://host:port/#token=...`: the token is in the URL *fragment*, which the browser never sends to the server or a proxy (so it is not in access logs or Referer headers), and the page removes it from the address bar before signing in. `/?token=...` is no longer accepted. API clients send `Authorization: Bearer`. |
 | `none` | No sign-in. Only accepted on loopback, or with `--insecure-allow-anonymous`. |
 | `basic` / `form` | Users from `--users-file` (`name:hash[:admin\|viewer]`, hashes from `jconsole-web hash-password`, PBKDF2-SHA256 600k) and/or LDAP (`--ldap-url ldaps://... --ldap-dn-template 'uid={0},ou=people,dc=example,dc=org'`). The file is re-read when it changes. |
 | `header` | Trust the user name header (`--auth-header`, default `X-Forwarded-User`) set by a reverse proxy. **Requires** `--trusted-proxy ADDR/CIDR`: requests from any other address get 403, so the header cannot be forged. |
 | `oidc` | OpenID Connect authorization code flow with PKCE and nonce (Keycloak, Entra ID, Okta, Authentik, Google, ...). Needs `--oidc-issuer`, `--oidc-client-id` (secret in env `JCONSOLE_WEB_OIDC_CLIENT_SECRET`), `--public-url` and at least one of `--allowed-user`, `--allowed-email-domain`, `--allowed-group` (or `--oidc-allow-any`). Register `PUBLIC_URL/oidc/callback` as the redirect URI. |
 
 **Roles.** With `--allow-write`, everybody who signs in may write unless you restrict it: a users file role of
-`viewer`, or `--admin-user NAME` (repeatable), makes the others read-only.
+`viewer`, or `--admin-user NAME` (repeatable), makes the others read-only. An explicit `admin` or `viewer` in the users file is
+the more specific rule and wins over `--admin-user` for that name, also when the password was accepted by LDAP. A form
+session follows the users file: removing the user or changing their password or role ends or updates their session at
+the next request.
+
+**OpenID Connect and e-mail.** An e-mail address is only used (for `--allowed-email-domain`, `--allowed-user` or as the
+user name) when the ID token has `email_verified: true`; a missing claim counts as not verified. For providers that never
+send it (some Entra ID setups) restrict by `--allowed-group` or name users by `--oidc-user-claim` instead.
+
+**Behind a reverse proxy** the proxy must *append* the connecting address to `X-Forwarded-For`, as nginx's
+`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` does, and its address must be listed in `--trusted-proxy`.
+jconsole-web counts failed sign-ins per client address taken from the right-most entry that is not a trusted proxy. A proxy
+that passes the client's own header through untouched (nginx without that line, a plain TCP proxy) lets a client pick its
+address and sidestep the limit, so every proxy example here sets it.
 
 **SAML** is not built in: validating XML signatures is easy to get wrong and the JDK has no SAML service provider.
 Use a SAML-aware proxy (Shibboleth SP, `mod_auth_mellon`, Keycloak with oauth2-proxy) and `--auth header`. nginx example:
@@ -130,6 +143,7 @@ location / {
     auth_request_set $user $upstream_http_x_auth_request_user;
     proxy_set_header X-Forwarded-User $user;         # overwrite, never pass the client's value
     proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;   # append, so failed sign-ins are counted per real client
     proxy_pass http://127.0.0.1:8080;                # run with: --auth header --trusted-proxy 127.0.0.1 --allowed-host jc.example.org
     proxy_buffering off;                             # live charts use server-sent events
 }
