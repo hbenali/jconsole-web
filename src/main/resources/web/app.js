@@ -51,7 +51,8 @@
     const m = Math.floor(s / 60); s %= 60;
     return (d ? d + 'd ' : '') + (h || d ? h + 'h ' : '') + m + 'm ' + s + 's';
   }
-  function setDot(k) { $('dot').className = 'dot ' + k; }
+  const DOT_TEXT = { ok: 'connected', bad: 'disconnected', wait: 'connecting' };
+  function setDot(k) { const d = $('dot'); d.className = 'dot ' + k; d.setAttribute('aria-label', 'Connection state: ' + (DOT_TEXT[k] || 'idle')); }
   function banner(msg) {
     const b = $('banner');
     b.hidden = !msg;
@@ -212,7 +213,7 @@
     state.es = es;
     es.onmessage = (ev) => {
       banner('');
-      $('status').textContent = 'live'; setDot('ok');
+      $('status').textContent = ''; setDot('ok');
       state.samples.push(JSON.parse(ev.data));
       if (state.samples.length > MAX_POINTS) state.samples.shift();
       redraw();
@@ -237,7 +238,12 @@
 
   function showTab(name) {
     state.tab = name;
-    for (const b of document.querySelectorAll('#tabs button')) b.classList.toggle('active', b.dataset.tab === name);
+    for (const b of document.querySelectorAll('#tabs button')) {
+      const on = b.dataset.tab === name;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', String(on));
+      b.tabIndex = on ? 0 : -1;
+    }
     for (const s of document.querySelectorAll('main > section')) s.hidden = s.id !== 'tab-' + name;
     loadTab();
   }
@@ -321,7 +327,9 @@
         el('td', null, el('span', { class: 'badge st-' + t.state, text: t.state })),
         el('td', { class: 'num', text: t.cpuMs == null ? '' : num(t.cpuMs) }),
         el('td', { class: 'num', text: num(t.blockedCount) }), el('td', { class: 'num', text: num(t.waitedCount) }));
+      tr.tabIndex = 0;
       tr.addEventListener('click', () => showThread(t.id));
+      tr.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showThread(t.id); } });
       tb.append(tr);
     }
     $('threadDump').href = '/api/' + vmPath('threads/dump');
@@ -432,7 +440,8 @@
     }
     const leaves = node.leaves.slice().sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
     for (const l of leaves) {
-      const li = el('li', { class: 'leaf' + (state.mbean === l.m.name ? ' sel' : ''), text: l.label, title: l.m.name });
+      const li = el('li', { class: 'leaf' + (state.mbean === l.m.name ? ' sel' : '') },
+        el('button', { type: 'button', class: 'leaf-btn', text: l.label, title: l.m.name, 'aria-current': state.mbean === l.m.name ? 'true' : false }));
       li.addEventListener('click', () => showMBean(l.m.name));
       ul.append(li);
     }
@@ -472,7 +481,9 @@
 
   async function showMBean(name) {
     state.mbean = name;
+    const hadFocus = $('mbeanTree').contains(document.activeElement);
     renderTree();
+    if (hadFocus) { const b = $('mbeanTree').querySelector('.leaf.sel .leaf-btn'); if (b) b.focus(); }
     const box = $('mbeanDetail');
     clear(box);
     box.append(el('p', { class: 'muted', text: 'Loading…' }));
@@ -518,30 +529,99 @@
       }
       box.append(el('table', null, el('thead', null, el('tr', null, el('th', { text: 'Name' }), el('th', { text: 'Value' }))), tb));
     }
-    if (d.operations.length) {
-      box.append(el('h3', { text: 'Operations' }));
-      for (const o of d.operations) box.append(opRow(d.name, o, writable));
+    if (d.operations.length) renderOperations(box, d.name, d.operations, writable);
+  }
+
+  const shortType = (t) => String(t).replace(/^java\.(lang|util)\./, '');
+
+  function renderOperations(box, mbean, ops, writable) {
+    const list = el('div', { class: 'ops' });
+    const head = el('div', { class: 'ops-head' }, el('h3', { text: 'Operations' }), el('span', { class: 'badge', text: String(ops.length) }));
+    if (ops.length > 6) {
+      const f = el('input', { placeholder: 'Filter operations', 'aria-label': 'Filter operations', type: 'search' });
+      f.addEventListener('input', () => {
+        const q = f.value.toLowerCase();
+        for (const c of list.children) c.hidden = !!q && !c.dataset.op.toLowerCase().includes(q);
+      });
+      head.append(f);
     }
+    box.append(head);
+    if (!writable) box.append(el('p', { class: 'op-note', text: 'Read-only: start the server with --allow-write (and sign in as an admin) to invoke operations.' }));
+    for (const o of ops.slice().sort((x, y) => x.name.localeCompare(y.name))) list.append(opRow(mbean, o, writable));
+    box.append(list);
+  }
+
+  function paramField(p) {
+    const t = p.type;
+    let input;
+    if (t === 'boolean' || t === 'java.lang.Boolean') {
+      input = el('select', { 'aria-label': p.name }, el('option', { value: 'true', text: 'true' }), el('option', { value: 'false', text: 'false' }));
+    } else {
+      const numeric = /^(int|long|short|byte|double|float|java\.lang\.(Integer|Long|Short|Byte|Double|Float)|java\.math\.Big(Integer|Decimal))$/.test(t);
+      input = el('input', { 'aria-label': p.name, autocomplete: 'off', spellcheck: 'false', inputmode: numeric ? 'decimal' : false,
+        placeholder: numeric ? 'number' : 'value', title: p.description || '' });
+    }
+    return { input, field: el('label', { class: 'op-param' }, el('span', null, p.name), input, el('span', { class: 'pt', text: shortType(t) })) };
   }
 
   function opRow(mbean, o, writable) {
-    const inputs = o.params.map((p) => el('input', { placeholder: p.name + ' (' + p.type + ')', 'aria-label': p.name }));
-    const out = el('pre', { hidden: true });
-    const btn = el('button', { type: 'button', text: 'Invoke', disabled: !(writable && o.invocable),
-      title: !writable ? 'start the server with --allow-write' : !o.invocable ? 'parameter types not supported' : '' });
-    btn.addEventListener('click', async () => {
-      out.hidden = false;
+    const params = o.params.map(paramField);
+    const reason = !writable ? 'writes are disabled' : !o.invocable ? 'parameter types not supported' : '';
+    const btn = el('button', { type: 'submit', class: 'primary', text: o.params.length ? 'Invoke' : 'Invoke now', disabled: !!reason });
+    const note = el('span', { class: 'op-note', text: reason ? 'Cannot invoke: ' + reason : '' });
+    const resHead = el('div', { class: 'op-result-head' });
+    const resBody = el('pre', { class: 'val' });
+    const result = el('div', { class: 'op-result', hidden: true }, resHead, resBody);
+    const form = el('form', { class: 'op-form', autocomplete: 'off' }, ...params.map((p) => p.field), el('div', { class: 'op-actions' }, btn, note));
+    const card = el('div', { class: 'op', 'data-op': o.name },
+      el('div', { class: 'op-top' },
+        el('span', { class: 'op-name', text: o.name + '(' + o.params.map((p) => p.name).join(', ') + ')' }),
+        el('span', { class: 'op-ret', text: '→ ' + shortType(o.returnType) }),
+        el('span', { class: 'badge imp imp-' + o.impact, text: o.impact, title: 'MBean impact: ' + o.impact })),
+      o.description ? el('p', { class: 'op-desc', text: o.description }) : null,
+      form, result);
+
+    let armed = null;
+    const disarm = () => { clearTimeout(armed); armed = null; btn.classList.remove('danger'); btn.textContent = o.params.length ? 'Invoke' : 'Invoke now'; note.textContent = ''; };
+    async function run() {
+      btn.disabled = true; card.classList.add('busy');
+      const t0 = performance.now();
+      let ok = true, text;
       try {
         const r = await api(vmPath('invoke'), { method: 'POST',
-          body: { name: mbean, operation: o.name, signature: o.params.map((p) => p.type), params: inputs.map((i) => i.value) } });
-        out.textContent = fmtValue(r.result);
-      } catch (e) { out.textContent = 'Error: ' + e.message; }
+          body: { name: mbean, operation: o.name, signature: o.params.map((p) => p.type), params: params.map((p) => p.input.value) } });
+        text = fmtValue(r.result);
+        if (o.returnType === 'void' && r.result == null) text = '(void) completed';
+      } catch (e) { ok = false; text = e.message; }
+      const ms = Math.round(performance.now() - t0);
+      clear(resHead);
+      const copy = el('button', { type: 'button', class: 'ghost', text: 'Copy' });
+      copy.addEventListener('click', async () => {
+        try { await navigator.clipboard.writeText(text); copy.textContent = 'Copied'; } catch (_) { copy.textContent = 'Copy failed'; }
+        setTimeout(() => { copy.textContent = 'Copy'; }, 1500);
+      });
+      const close = el('button', { type: 'button', class: 'ghost', text: 'Clear' });
+      close.addEventListener('click', () => { result.hidden = true; });
+      resHead.append(el('span', { class: ok ? 'res-ok' : 'res-err', text: ok ? '✓ returned' : '✗ failed' }),
+        el('span', { class: 'muted', text: ms + ' ms · ' + new Date().toLocaleTimeString() }), el('span', { class: 'spacer' }), copy, close);
+      resBody.textContent = text;
+      result.hidden = false;
+      btn.disabled = false; card.classList.remove('busy');
+    }
+    form.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      if (btn.disabled) return;
+      if (o.impact !== 'info' && !armed) {
+        // state-changing operation: ask for a second click so a stray Enter cannot fire it
+        btn.classList.add('danger'); btn.textContent = 'Confirm ' + o.name + '?';
+        note.textContent = 'Click again within 5 s to run (' + o.impact + ').';
+        armed = setTimeout(disarm, 5000);
+        return;
+      }
+      if (armed) disarm();
+      run();
     });
-    return el('div', { class: 'stack' },
-      el('div', { class: 'row' }, el('strong', { text: o.name }),
-        el('span', { class: 'muted', text: '→ ' + o.returnType + ' · ' + o.impact + (o.description ? ' · ' + o.description : '') }),
-        ...inputs, btn),
-      out);
+    return card;
   }
 
   function renderValue(v) {
@@ -587,9 +667,21 @@
     loadTab();
   }
 
+  function renderWho() {
+    const i = state.info, box = $('who');
+    clear(box);
+    const names = { token: 'Token session', none: 'No sign-in' };
+    const name = names[i.auth] && (i.auth === 'none' || i.user === 'token') ? names[i.auth] : i.user;
+    const role = i.allowWrite ? 'read / write' : 'read-only';
+    box.className = 'who';
+    box.title = 'Signed in as ' + i.user + ' (' + i.auth + '). ' + (i.allowWrite ? 'You can change attributes and invoke operations.' : 'Read-only: writes are disabled for this session.');
+    box.append(el('span', { class: 'who-name', text: name }), el('span', { class: 'badge who-role ' + (i.allowWrite ? 'rw' : 'ro'), text: role }));
+  }
+
   async function init() {
     state.info = await api('info');
-    $('who').textContent = state.info.auth === 'none' ? '' : state.info.user;
+    $('ver').textContent = 'v' + state.info.version;
+    renderWho();
     $('signout').hidden = !state.info.canSignOut;
     $('connectBtn').hidden = !state.info.allowConnect;
     $('gcBtn').hidden = !state.info.allowWrite;
@@ -602,6 +694,31 @@
 
   $('vm').addEventListener('change', (e) => selectVm(e.target.value));
   $('refresh').addEventListener('click', () => loadVms(state.vm).catch((e) => banner(e.message)));
+  const tabBtns = [...document.querySelectorAll('#tabs button')];
+  for (const b of tabBtns) {
+    b.id = 'tabbtn-' + b.dataset.tab;
+    b.setAttribute('aria-controls', 'tab-' + b.dataset.tab);
+    const sec = $('tab-' + b.dataset.tab);
+    sec.setAttribute('role', 'tabpanel');
+    sec.setAttribute('aria-labelledby', b.id);
+  }
+  showTabAria();
+  function showTabAria() {
+    for (const b of tabBtns) { const on = b.dataset.tab === state.tab; b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; }
+  }
+  $('tabs').addEventListener('keydown', (e) => {
+    const i = tabBtns.indexOf(document.activeElement);
+    if (i < 0) return;
+    let n = -1;
+    if (e.key === 'ArrowRight') n = (i + 1) % tabBtns.length;
+    else if (e.key === 'ArrowLeft') n = (i + tabBtns.length - 1) % tabBtns.length;
+    else if (e.key === 'Home') n = 0;
+    else if (e.key === 'End') n = tabBtns.length - 1;
+    if (n < 0) return;
+    e.preventDefault();
+    tabBtns[n].focus();
+    showTab(tabBtns[n].dataset.tab);
+  });
   $('tabs').addEventListener('click', (e) => { if (e.target.dataset && e.target.dataset.tab) showTab(e.target.dataset.tab); });
   $('threadRefresh').addEventListener('click', loadTab);
   $('threadFilter').addEventListener('input', renderThreads);
@@ -633,8 +750,13 @@
       selectVm(r.id);
     } catch (err) { $('connectErr').textContent = err.message; }
   });
+  for (const c of document.querySelectorAll('figure canvas')) {
+    c.setAttribute('role', 'img');
+    c.setAttribute('aria-label', c.closest('figure').querySelector('figcaption').firstChild.textContent.trim() + ' chart; current values are in the caption');
+  }
   attachTooltips();
   window.addEventListener('resize', () => state.tab === 'overview' && redraw());
+  document.addEventListener('themechange', () => { if (state.tab === 'overview') redraw(); });
   setInterval(() => { if (state.tab === 'threads' && state.vm && !document.hidden) loadThreads().catch(() => {}); }, 5000);
 
   init().catch((e) => banner(e.message));

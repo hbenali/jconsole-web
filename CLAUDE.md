@@ -79,3 +79,10 @@ Lessons: don't remove `contents: write` from a workflow job that pushes commits 
 ## Docs
 
 `docs/wiki/` is the source of truth for the GitHub wiki (published by `.github/workflows/wiki.yml` on every change; edits made in the wiki UI are overwritten). GitHub only creates the wiki repository when its first page is created once in the web UI.
+
+## UI notes
+- `theme.js` is loaded from `<head>` (CSP forbids inline scripts) so the saved theme applies before first paint; `#theme` is filled with a System/Light/Dark radiogroup. Dark variables exist twice in `style.css` (media query for auto, `[data-theme=dark]` for the manual pick): change both.
+- Header controls toggled by `/api/info` (`hidden`) and the `#theme`/`#who` chips reserve space via CSS (`:empty`, mobile `[hidden]` rule) to avoid layout shift; keep that when adding header items.
+- Lighthouse (desktop and mobile) is 100/100/100/100 on the app; the bf-cache audit fails on purpose (`Cache-Control: no-store`). Run it with `--extra-headers` `Authorization: Bearer <token>` or it audits the sign-in page.
+- Coverage: `mvn package` writes `target/site/jacoco`.
+- Docker: JVM flags come from `JCONSOLE_WEB_JAVA_OPTS` through a `sh -c` entrypoint.

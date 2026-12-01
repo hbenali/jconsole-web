@@ -3,46 +3,51 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="JConsole in your browser: monitor and manage Java JVMs over JMX.">
+<meta name="color-scheme" content="light dark">
 <title>jconsole-web</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/style.css">
+<script src="/theme.js"></script>
 </head>
 <body>
+<a class="skip" href="#main">Skip to content</a>
 <div id="tip" class="tip" hidden></div>
 <header>
   <strong class="brand"><img src="/favicon.svg" alt="" width="20" height="20"> jconsole-web</strong>
-  <span id="dot" class="dot" title="connection state"></span>
+  <span id="dot" class="dot" role="img" aria-label="Connection state: idle" title="connection state"></span>
   <select id="vm" aria-label="JVM"></select>
-  <button id="refresh" type="button" title="Refresh the JVM list">&#8635;</button>
-  <button id="connectBtn" type="button" hidden>Connect&hellip;</button>
-  <span id="status" class="muted"></span>
+  <button id="refresh" type="button" title="Refresh the JVM list" aria-label="Refresh the JVM list">&#8635;</button>
+  <button id="connectBtn" type="button" hidden title="Add a JMX connection to another JVM">+ Add connection</button>
+  <span id="status" class="muted" role="status"></span>
   <span class="spacer"></span>
-  <span id="who" class="muted"></span>
+  <div id="theme"></div>
+  <span id="who" class="who"></span>
   <form id="signout" method="post" action="/logout"><button type="submit" class="ghost">Sign out</button></form>
 </header>
 
 <dialog id="connectDlg">
   <form id="connectForm" method="dialog" class="stack">
-    <h2>Connect to a JMX service</h2>
+    <h2>Add a JMX connection</h2>
     <label>Service URL <input name="url" required placeholder="service:jmx:rmi:///jndi/rmi://host:9010/jmxrmi"></label>
     <label>Name <input name="name" placeholder="optional"></label>
     <label>User <input name="user" autocomplete="off"></label>
     <label>Password <input name="password" type="password" autocomplete="off"></label>
     <p id="connectErr" class="error" role="alert"></p>
-    <div class="row"><button value="ok" type="submit">Connect</button><button value="cancel" type="button" id="connectCancel" class="ghost">Cancel</button></div>
+    <div class="row"><button value="ok" type="submit">Add connection</button><button value="cancel" type="button" id="connectCancel" class="ghost">Cancel</button></div>
   </form>
 </dialog>
 
-<nav id="tabs" role="tablist">
+<nav aria-label="Sections"><div id="tabs" role="tablist" aria-label="Sections">
   <button role="tab" data-tab="overview" class="active">Overview</button>
   <button role="tab" data-tab="memory">Memory</button>
   <button role="tab" data-tab="threads">Threads</button>
   <button role="tab" data-tab="mbeans">MBeans</button>
   <button role="tab" data-tab="summary">VM Summary</button>
-</nav>
+</div></nav>
 
-<main>
-  <p id="banner" class="banner" hidden></p>
+<main id="main" tabindex="-1">
+  <p id="banner" class="banner" role="alert" hidden></p>
 
   <section id="tab-overview">
     <div id="stats" class="stats">
@@ -100,6 +105,7 @@
     <div id="summaryBody"></div>
   </section>
 </main>
+<footer>jconsole-web <span id="ver"></span> &middot; by <a href="https://github.com/hbenali" target="_blank" rel="noopener noreferrer">Houssem Ben Ali</a> &middot; <a href="https://github.com/hbenali/jconsole-web" target="_blank" rel="noopener noreferrer">source</a> &middot; MIT</footer>
 <script src="/app.js"></script>
 </body>
 </html>
