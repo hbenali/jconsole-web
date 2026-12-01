@@ -73,6 +73,16 @@ class WebServerTest {
     }
 
     @Test
+    void themeScriptIsServedAndLinkedFromLoginAndIndex() throws Exception {
+        HttpResponse<String> js = get("/theme.js");
+        assertEquals(200, js.statusCode());
+        assertTrue(js.headers().firstValue("Content-Type").orElse("").startsWith("text/javascript"));
+        assertTrue(get("/").body().contains("/theme.js"), "login page must apply the saved theme");
+        assertTrue(get("/", AUTH, BEARER).body().contains("id=\"theme\""), "index needs the theme switch");
+        assertTrue(get("/", AUTH, BEARER).body().contains("id=\"ver\""), "index needs the version footer");
+    }
+
+    @Test
     void unauthenticatedIndexIsTheLoginPage() throws Exception {
         assertTrue(get("/").body().contains("action=\"/login\""));
     }

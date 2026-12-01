@@ -81,6 +81,16 @@
         </configuration>
       </plugin>
       <plugin>
+        <!-- Line/branch coverage report (target/site/jacoco); informational, no threshold. -->
+        <groupId>org.jacoco</groupId>
+        <artifactId>jacoco-maven-plugin</artifactId>
+        <version>0.8.16</version>
+        <executions>
+          <execution><id>agent</id><goals><goal>prepare-agent</goal></goals></execution>
+          <execution><id>report</id><phase>test</phase><goals><goal>report</goal></goals></execution>
+        </executions>
+      </plugin>
+      <plugin>
         <!-- CycloneDX SBOM (JSON + XML) next to the jar; attached to releases and covered by the checksums. -->
         <groupId>org.cyclonedx</groupId>
         <artifactId>cyclonedx-maven-plugin</artifactId>
