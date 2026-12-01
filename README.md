@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/hbenali/jconsole-web/actions/workflows/push.yml/badge.svg)](https://github.com/hbenali/jconsole-web/actions/workflows/push.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17362/badge)](https://www.bestpractices.dev/projects/17362)
 
 **JConsole in your browser.** One jar, no dependencies, Java 17+. Monitor and manage JVMs over JMX from a web UI.
 
