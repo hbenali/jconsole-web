@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>jconsole-web</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="tip" class="tip" hidden></div>
+<header>
+  <strong class="brand"><img src="/favicon.svg" alt="" width="20" height="20"> jconsole-web</strong>
+  <span id="dot" class="dot" title="connection state"></span>
+  <select id="vm" aria-label="JVM"></select>
+  <button id="refresh" type="button" title="Refresh the JVM list">&#8635;</button>
+  <button id="connectBtn" type="button" hidden>Connect&hellip;</button>
+  <span id="status" class="muted"></span>
+  <span class="spacer"></span>
+  <span id="who" class="muted"></span>
+  <form id="signout" method="post" action="/logout"><button type="submit" class="ghost">Sign out</button></form>
+</header>
+
+<dialog id="connectDlg">
+  <form id="connectForm" method="dialog" class="stack">
+    <h2>Connect to a JMX service</h2>
+    <label>Service URL <input name="url" required placeholder="service:jmx:rmi:///jndi/rmi://host:9010/jmxrmi"></label>
+    <label>Name <input name="name" placeholder="optional"></label>
+    <label>User <input name="user" autocomplete="off"></label>
+    <label>Password <input name="password" type="password" autocomplete="off"></label>
+    <p id="connectErr" class="error" role="alert"></p>
+    <div class="row"><button value="ok" type="submit">Connect</button><button value="cancel" type="button" id="connectCancel" class="ghost">Cancel</button></div>
+  </form>
+</dialog>
+
+<nav id="tabs" role="tablist">
+  <button role="tab" data-tab="overview" class="active">Overview</button>
+  <button role="tab" data-tab="memory">Memory</button>
+  <button role="tab" data-tab="threads">Threads</button>
+  <button role="tab" data-tab="mbeans">MBeans</button>
+  <button role="tab" data-tab="summary">VM Summary</button>
+</nav>
+
+<main>
+  <p id="banner" class="banner" hidden></p>
+
+  <section id="tab-overview">
+    <div id="stats" class="stats">
+      <div class="stat"><span class="k">Uptime</span><span class="v" id="s-uptime">–</span></div>
+      <div class="stat"><span class="k">Heap used</span><span class="v" id="s-heap">–</span><div class="meter"><span id="m-heap"></span></div></div>
+      <div class="stat"><span class="k">Non-heap</span><span class="v" id="s-nonheap">–</span></div>
+      <div class="stat"><span class="k">Threads</span><span class="v" id="s-threads">–</span></div>
+      <div class="stat"><span class="k">CPU (process)</span><span class="v" id="s-cpu">–</span><div class="meter"><span id="m-cpu"></span></div></div>
+      <div class="stat"><span class="k">GC</span><span class="v" id="s-gc">–</span></div>
+    </div>
+    <div class="grid">
+      <figure><figcaption>Heap memory <span id="v-heap" class="muted"></span></figcaption><canvas id="c-heap" width="480" height="180"></canvas></figure>
+      <figure><figcaption>Threads <span id="v-threads" class="muted"></span></figcaption><canvas id="c-threads" width="480" height="180"></canvas></figure>
+      <figure><figcaption>Classes <span id="v-classes" class="muted"></span></figcaption><canvas id="c-classes" width="480" height="180"></canvas></figure>
+      <figure><figcaption>CPU usage <span id="v-cpu" class="muted"></span></figcaption><canvas id="c-cpu" width="480" height="180"></canvas></figure>
+    </div>
+  </section>
+
+  <section id="tab-memory" hidden>
+    <div class="row"><button id="gcBtn" type="button" hidden>Perform GC</button><span id="gcInfo" class="muted"></span></div>
+    <table id="poolTable"><thead><tr><th>Pool</th><th>Type</th><th>Used</th><th>Committed</th><th>Max</th><th>Peak used</th><th class="bar">Usage</th></tr></thead><tbody></tbody></table>
+  </section>
+
+  <section id="tab-threads" hidden>
+    <div class="row">
+      <input id="threadFilter" placeholder="Filter by name or state" aria-label="Filter threads">
+      <span id="stateChips" class="chips"></span>
+      <button id="threadRefresh" type="button">Refresh</button>
+      <a id="threadDump" href="#" class="button">Thread dump</a>
+      <span id="threadInfo" class="muted"></span>
+    </div>
+    <p id="deadlock" class="banner" hidden></p>
+    <div class="split">
+      <table id="threadTable"><thead><tr><th data-sort="id" class="num">ID</th><th data-sort="name">Name</th><th data-sort="state">State</th><th data-sort="cpuMs" class="num">CPU ms</th><th data-sort="blockedCount" class="num">Blocked</th><th data-sort="waitedCount" class="num">Waited</th></tr></thead><tbody></tbody></table>
+      <pre id="threadStack" class="stack-view">Select a thread to see its stack trace.</pre>
+    </div>
+  </section>
+
+  <section id="tab-mbeans" hidden>
+    <div class="split">
+      <div>
+        <div class="row">
+          <input id="mbeanFilter" placeholder="Filter MBeans" aria-label="Filter MBeans">
+          <button id="mbeanExpand" type="button" title="Expand all">&#9662; all</button>
+          <button id="mbeanCollapse" type="button" title="Collapse all">&#9656; all</button>
+          <span id="mbeanCount" class="muted"></span>
+        </div>
+        <ul id="mbeanTree" class="tree"></ul>
+      </div>
+      <div id="mbeanDetail"><p class="muted">Select an MBean.</p></div>
+    </div>
+  </section>
+
+  <section id="tab-summary" hidden>
+    <div id="summaryBody"></div>
+  </section>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

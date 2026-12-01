@@ -1,0 +1,273 @@
+package io.github.hbenali.jconsoleweb;
+
+import java.io.IOException;
+import java.net.InetAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/** Command-line options. */
+final class Config {
+    /** A fixed JMX target given with --target. */
+    record Target(String name, String url) {}
+
+    static final List<String> MODES = List.of("token", "none", "basic", "form", "header", "oidc");
+
+    String host = "127.0.0.1";
+    int port = 8080;
+    boolean allowWrite;
+    boolean allowConnect;
+    boolean noLocal;
+    boolean noSelf;
+    int intervalMs = 2000;
+    final List<String> allowedHosts = new ArrayList<>();
+    final List<String> allowedOrigins = new ArrayList<>();
+    final List<Target> targets = new ArrayList<>();
+    String jmxUser;
+    String jmxPassword;
+    boolean help;
+    boolean version;
+
+    // authentication
+    String auth = "token";
+    String token;
+    boolean tokenGenerated;
+    String usersFile;
+    String ldapUrl;
+    String ldapDnTemplate;
+    String authHeader = "X-Forwarded-User";
+    final List<String> trustedProxies = new ArrayList<>();
+    final Set<String> adminUsers = new HashSet<>();
+    final Set<String> allowedUsers = new HashSet<>();
+    final Set<String> allowedEmailDomains = new HashSet<>();
+    final Set<String> allowedGroups = new HashSet<>();
+    String publicUrl;
+    String oidcIssuer;
+    String oidcClientId;
+    String oidcClientSecret;
+    String oidcScopes = "openid email profile";
+    String oidcUserClaim = "preferred_username";
+    String oidcGroupClaim = "groups";
+    boolean oidcAllowAny;
+    boolean insecureAnonymous;
+
+    static final String USAGE = """
+            Usage: jconsole-web [options]
+                   jconsole-web hash-password        print a password hash for --users-file
+
+            Server
+              -H, --host ADDR          address to listen on (default 127.0.0.1)
+              -p, --port PORT          port to listen on, 0 = any (default 8080)
+                  --interval MS        sampling interval of live charts, 500-10000 (default 2000)
+                  --allowed-host H     extra Host header value to accept (repeatable)
+                  --allowed-origin O   extra Origin accepted for state-changing requests (repeatable)
+                  --public-url URL     external URL of the console (needed for oidc; sets Secure cookies for https)
+
+            JVMs
+              -t, --target NAME=URL    add a remote JMX target, e.g.
+                                       app=service:jmx:rmi:///jndi/rmi://host:9010/jmxrmi (repeatable)
+                  --jmx-user USER      user for the --target connections
+                                       (password: env JCONSOLE_WEB_JMX_PASSWORD)
+                  --no-local           do not list JVMs of the same user on this machine
+                  --no-self            do not list jconsole-web's own JVM
+                  --allow-connect      let the browser open arbitrary JMX service URLs
+                  --allow-write        allow setting attributes, invoking operations, running GC
+
+            Authentication: --auth MODE (default token)
+              token    one shared access token (--token, --token-file or env JCONSOLE_WEB_TOKEN;
+                       generated and printed when not given)
+              none     no sign-in; only on loopback unless --insecure-allow-anonymous
+              basic    HTTP Basic against --users-file and/or LDAP
+              form     sign-in page, same user sources as basic
+              header   trust a user name header set by a reverse proxy (--trusted-proxy required);
+                       use this behind SAML, Kerberos, oauth2-proxy, ... proxies
+              oidc     OpenID Connect authorization code flow with PKCE
+                  --users-file FILE    name:hash[:admin|viewer] lines (hashes from 'hash-password')
+                  --ldap-url URL       ldaps://host:636 (with --ldap-dn-template uid={0},ou=people,dc=x)
+                  --ldap-dn-template T DN of a user, {0} is the escaped user name
+                  --auth-header NAME   header carrying the user (default X-Forwarded-User)
+                  --trusted-proxy ADDR address or CIDR of a trusted proxy (repeatable)
+                  --oidc-issuer URL    issuer, e.g. https://keycloak.example.com/realms/main
+                  --oidc-client-id ID  client id (secret: env JCONSOLE_WEB_OIDC_CLIENT_SECRET)
+                  --oidc-scopes S      default "openid email profile"
+                  --oidc-user-claim C  claim used as user name (default preferred_username)
+                  --oidc-group-claim C claim listing groups (default groups)
+                  --allowed-user U     header/oidc: this user may sign in (repeatable; oidc: name or email)
+                  --allowed-email-domain D   oidc: any verified e-mail of this domain (repeatable)
+                  --allowed-group G    oidc: members of this group (repeatable)
+                  --oidc-allow-any     oidc: any account of the identity provider (be sure that is what you want)
+                  --admin-user U       with --allow-write, only these users may write (repeatable)
+                  --token TOKEN / --token-file FILE   for --auth token
+
+              -h, --help               show this help
+              -v, --version            show the version
+            """;
+
+    static Config parse(String[] args, Map<String, String> env) {
+        Config c = new Config();
+        String tokenFile = null;
+        for (int i = 0; i < args.length; i++) {
+            String a = args[i];
+            String inline = null;
+            int eq = a.indexOf('=');
+            if (a.startsWith("--") && eq > 0) {
+                inline = a.substring(eq + 1);
+                a = a.substring(0, eq);
+            }
+            final String arg = a;
+            switch (arg) {
+                case "-h", "--help" -> c.help = true;
+                case "-v", "--version" -> c.version = true;
+                case "--no-local" -> c.noLocal = true;
+                case "--no-self" -> c.noSelf = true;
+                case "--allow-connect" -> c.allowConnect = true;
+                case "--allow-write" -> c.allowWrite = true;
+                case "--oidc-allow-any" -> c.oidcAllowAny = true;
+                case "--insecure-allow-anonymous" -> c.insecureAnonymous = true;
+                default -> {
+                    String val = inline != null ? inline : (i + 1 < args.length ? args[i + 1] : null);
+                    if (val == null) {
+                        throw new IllegalArgumentException("missing value for " + arg);
+                    }
+                    if (inline == null) {
+                        i++;
+                    }
+                    switch (arg) {
+                        case "-H", "--host" -> c.host = val;
+                        case "-p", "--port" -> c.port = intIn(arg, val, 0, 65535);
+                        case "--interval" -> c.intervalMs = intIn(arg, val, 500, 10000);
+                        case "--token" -> c.token = val;
+                        case "--token-file" -> tokenFile = val;
+                        case "--jmx-user" -> c.jmxUser = val;
+                        case "--allowed-host" -> c.allowedHosts.add(val.toLowerCase(Locale.ROOT));
+                        case "--allowed-origin" -> c.allowedOrigins.add(val.replaceAll("/+$", "").toLowerCase(Locale.ROOT));
+                        case "--public-url" -> c.publicUrl = val;
+                        case "--auth" -> c.auth = val.toLowerCase(Locale.ROOT);
+                        case "--users-file" -> c.usersFile = val;
+                        case "--ldap-url" -> c.ldapUrl = val;
+                        case "--ldap-dn-template" -> c.ldapDnTemplate = val;
+                        case "--auth-header" -> c.authHeader = val;
+                        case "--trusted-proxy" -> c.trustedProxies.add(val);
+                        case "--admin-user" -> c.adminUsers.add(val);
+                        case "--allowed-user" -> c.allowedUsers.add(val.toLowerCase(Locale.ROOT));
+                        case "--allowed-email-domain" -> c.allowedEmailDomains.add(val.toLowerCase(Locale.ROOT));
+                        case "--allowed-group" -> c.allowedGroups.add(val);
+                        case "--oidc-issuer" -> c.oidcIssuer = val;
+                        case "--oidc-client-id" -> c.oidcClientId = val;
+                        case "--oidc-scopes" -> c.oidcScopes = val;
+                        case "--oidc-user-claim" -> c.oidcUserClaim = val;
+                        case "--oidc-group-claim" -> c.oidcGroupClaim = val;
+                        case "-t", "--target" -> {
+                            int e = val.indexOf('=');
+                            if (e <= 0 || e == val.length() - 1) {
+                                throw new IllegalArgumentException("--target expects NAME=URL");
+                            }
+                            String url = val.substring(e + 1);
+                            if (!url.startsWith("service:jmx:")) {
+                                throw new IllegalArgumentException("--target URL must start with service:jmx:");
+                            }
+                            c.targets.add(new Target(val.substring(0, e), url));
+                        }
+                        default -> throw new IllegalArgumentException("unknown option " + arg);
+                    }
+                }
+            }
+        }
+        if (tokenFile != null) {
+            try {
+                c.token = Files.readString(Path.of(tokenFile), StandardCharsets.UTF_8).strip();
+            } catch (IOException e) {
+                throw new IllegalArgumentException("cannot read token file: " + e.getMessage(), e);
+            }
+        } else if (c.token == null && env.get("JCONSOLE_WEB_TOKEN") != null) {
+            c.token = env.get("JCONSOLE_WEB_TOKEN").strip();
+        }
+        c.jmxPassword = env.get("JCONSOLE_WEB_JMX_PASSWORD");
+        c.oidcClientSecret = env.get("JCONSOLE_WEB_OIDC_CLIENT_SECRET");
+        if (c.token != null && c.token.length() < 8) {
+            throw new IllegalArgumentException("the token must be at least 8 characters");
+        }
+        return c;
+    }
+
+    static boolean isLoopback(String host) {
+        try {
+            return InetAddress.getByName(host).isLoopbackAddress();
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /** Refuses combinations that would leave the console open or half-configured. */
+    void validate() {
+        if (auth.equals("saml")) {
+            throw new IllegalArgumentException("SAML is not built in (signature validation is easy to get wrong). "
+                    + "Put a SAML-aware proxy in front (Shibboleth, mod_auth_mellon, Keycloak + oauth2-proxy) "
+                    + "and use --auth header --trusted-proxy ...");
+        }
+        if (!MODES.contains(auth)) {
+            throw new IllegalArgumentException("--auth must be one of " + String.join(", ", MODES));
+        }
+        if (ldapUrl != null || ldapDnTemplate != null) {
+            Ldap.validate(ldapUrl, ldapDnTemplate);
+        }
+        switch (auth) {
+            case "none" -> {
+                if (!isLoopback(host) && !insecureAnonymous) {
+                    throw new IllegalArgumentException("--auth none on " + host
+                            + " would give everyone access; bind to loopback or add --insecure-allow-anonymous");
+                }
+            }
+            case "basic", "form" -> {
+                if (usersFile == null && ldapUrl == null) {
+                    throw new IllegalArgumentException("--auth " + auth + " needs --users-file and/or --ldap-url");
+                }
+            }
+            case "header" -> {
+                if (trustedProxies.isEmpty()) {
+                    throw new IllegalArgumentException("--auth header needs --trusted-proxy: without it anyone could send the header");
+                }
+                for (String p : trustedProxies) {
+                    Cidr.parse(p);
+                }
+                if (!authHeader.matches("[A-Za-z0-9-]{1,64}")) {
+                    throw new IllegalArgumentException("--auth-header is not a valid header name");
+                }
+            }
+            case "oidc" -> {
+                if (oidcIssuer == null || oidcClientId == null || publicUrl == null) {
+                    throw new IllegalArgumentException("--auth oidc needs --oidc-issuer, --oidc-client-id and --public-url");
+                }
+                if (!Oidc.secureOrLoopback(oidcIssuer)) {
+                    throw new IllegalArgumentException("--oidc-issuer must be https (http only on localhost)");
+                }
+                if (!Oidc.secureOrLoopback(publicUrl)) {
+                    throw new IllegalArgumentException("--public-url must be https (http only on localhost)");
+                }
+                if (allowedUsers.isEmpty() && allowedEmailDomains.isEmpty() && allowedGroups.isEmpty() && !oidcAllowAny) {
+                    throw new IllegalArgumentException("oidc needs --allowed-user, --allowed-email-domain or --allowed-group "
+                            + "(or --oidc-allow-any): otherwise every account of the identity provider gets in");
+                }
+            }
+            default -> { }
+        }
+    }
+
+    private static int intIn(String opt, String v, int min, int max) {
+        try {
+            int n = Integer.parseInt(v);
+            if (n >= min && n <= max) {
+                return n;
+            }
+        } catch (NumberFormatException ignored) {
+            // fall through
+        }
+        throw new IllegalArgumentException(opt + " must be an integer between " + min + " and " + max);
+    }
+}

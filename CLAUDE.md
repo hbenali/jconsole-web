@@ -1,0 +1,70 @@
+# jconsole-web
+
+JConsole in your browser: monitor and manage JVMs over JMX from a web UI
+
+## Commands
+
+```sh
+mvn -B verify                                   # compile (-Xlint:all -Werror = the lint step) + tests
+mvn -B package -DskipTests && java -jar target/jconsole-web-*.jar --no-local   # run it
+java -jar target/jconsole-web-*.jar hash-password                              # make a users-file hash
+```
+
+Java 17+ source level, zero runtime dependencies (JDK `HttpServer`, JMX, Attach API, `javax.naming` for LDAP). Keep it that way.
+
+Run the tests, linter and type/vet checks before committing; CI runs them on every push.
+
+## Layout
+
+- `Main`: entry point (parse, validate, start, shutdown hook, `hash-password`). `Config`: options and `validate()` (refuses unsafe combos).
+- `WebServer`: all HTTP: routing, security headers, Host/Origin checks, sign-in endpoints per mode, JSON API, SSE `/api/vms/{id}/stream`.
+- `Auth` (principals, sessions, token/password/header checks), `Throttle`, `UserStore` + `Passwords` (PBKDF2 users file), `Ldap`, `Oidc`, `Cidr`.
+- `Targets`: the JVM list and cached JMX connections (self, Attach API, `--target`, browser-added). `Metrics`: Overview/Memory/Threads/Summary via platform MXBeans. `MBeans`: tree, attributes, set, invoke. `Values`: JMX value <-> JSON. `Json`: tiny writer/parser.
+- `src/main/resources/web/`: the UI, plain files, no build step, CSP-safe (no inline script/style, no `innerHTML`; every JVM-provided string goes through `textContent`). `login.html` is a template (`@@HINT@@`, `@@FIELDS@@`, `@@ERROR@@`).
+- Tests: JUnit 5; `WebServerTest` and `AuthTest` start the real server in-process (`-p 0`, own JVM as target); `AuthTest` also runs a fake OpenID provider.
+
+## Conventions and gotchas
+
+- **Auth is on in every mode but `none`, and `none` refuses a non-loopback bind.** `header` mode is only safe with `--trusted-proxy`; the peer address check is the whole security of that mode (`AuthTest.headerModeTrustsOnlyTheListedProxies`).
+- **OIDC session cookie is `SameSite=Strict`, so the callback answers with a `meta refresh` page, not a redirect**: a redirect chain that started on the identity provider would not carry the cookie and loop. The pre-login `jcw_oidc` cookie is `Lax` on purpose. The ID token comes straight from the TLS token endpoint (OIDC Core 3.1.3.7), so its signature is not checked; that is why http issuers are only allowed on loopback.
+- **Never build an LDAP DN from raw input** (`Ldap.escapeDn`) and never bind with an empty password (many servers treat it as anonymous and "succeed").
+- **Write API requires `--allow-write` AND an admin principal AND `Content-Type: application/json` AND a matching Origin.** The JSON-only rule makes a cross-site form unable to reach it without a CORS preflight, which is never answered.
+- **MBean names**: `ObjectName.getCanonicalName()` sorts keys; the UI hierarchy uses `getKeyPropertyListString()` order (`MBeans.orderedKeys`, quoted values may contain commas) with `type` forced first.
+- **The read-only JMX role cannot call operations**, so `ThreadMXBean.getThreadInfo` is denied (the Threads tab needs a control role on the target); attribute reads still work.
+- **A killed background task kills the servers started in it**: start long-lived test servers with `setsid nohup`.
+- Longs above 2^53 are sent as strings (`Json`), JS would silently round them.
+- **Security tests fail without the fix.** Every auth/injection/resource-limit fix ships with a regression test that was seen failing first (the trusted-proxy, nonce and state-binding checks were mutation-tested).
+- **Verify behaviour end to end, not just in unit tests.** Real server + a real browser (headless Chrome over CDP works) caught the clipped chart axis and the wrong MBean nesting that unit tests could not.
+- **Library upgrades change semantics silently.** After a major bump, run the real program and compare behaviour, not just the test suite.
+- **Don't trust a helper's name.** Read what a function does for the *invalid* case.
+- Keep dependencies minimal; prefer a small in-repo helper over a new package.
+
+- **Security tests fail without the fix.** Every auth/injection/resource-limit fix ships with a regression test that was seen failing first.
+- **Verify behaviour end to end, not just in unit tests.** Several real bugs here (an auth bypass, inverted flag defaults, an error message split across chunks) passed the unit tests; they surfaced only when running the real binary/server and a browser.
+- **Library upgrades change semantics silently.** After a major bump, run the real program and compare behaviour, not just the test suite.
+- **Don't trust a helper's name.** E.g. a "signed cookie" parser returns unsigned values unchanged; read what a function does for the *invalid* case.
+- Keep dependencies minimal; prefer a small in-repo helper over a new package.
+
+## Security checks and GitHub config
+
+- Explicit CodeQL (`.github/workflows/codeql.yml` + `.github/codeql/codeql-config.yml`: the project language plus the Actions workflows, `security-extended`). GitHub's *default setup* for code scanning must be switched off, because advanced and default setup can't coexist.
+- Trivy (`.github/workflows/trivy.yml`, `.trivyignore.yaml`): exceptions need a written reason.
+- OpenSSF Scorecard (`.github/workflows/scorecard.yml`). Process findings that don't apply to a solo-maintained repo (code review, fuzzing, best-practices badge) are dismissed with a comment, not left open.
+- Every third-party GitHub Action is pinned to a **commit SHA** (version in a comment) and the repo enforces it (`sha_pinning_required`); Dependabot keeps them current. Workflow tokens are read-only by default; give a job write access only if it needs it, with a comment saying why.
+- `SECURITY.md` policy; GitHub private vulnerability reporting enabled; issue and PR templates in `.github/`.
+- **Always check open Dependabot and code-scanning alerts before and after releases:**
+
+  ```sh
+  gh api repos/hbenali/jconsole-web/dependabot/alerts -q '[.[]|select(.state=="open")]|length'
+  gh api 'repos/hbenali/jconsole-web/code-scanning/alerts?state=open' -q length
+  ```
+
+## Releasing
+
+See `RELEASING.md`. Summary: signed tag (`git tag -s`); the tag workflow builds everything and creates a **draft** release (releases are immutable once published, so assets can't be added later); then publish it with notes: `gh release edit X.Y --title X.Y --notes-file notes.md --draft=false`.
+
+Lessons: don't remove `contents: write` from a workflow job that pushes commits (a "least privilege" cleanup broke a release step); a workflow change that only runs on tags can't be tested without releasing, so keep such changes small and re-check them on the next release.
+
+## Docs
+
+`docs/wiki/` is the source of truth for the GitHub wiki (published by `.github/workflows/wiki.yml` on every change; edits made in the wiki UI are overwritten). GitHub only creates the wiki repository when its first page is created once in the web UI.

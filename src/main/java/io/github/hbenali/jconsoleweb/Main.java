@@ -1,0 +1,90 @@
+package io.github.hbenali.jconsoleweb;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.security.SecureRandom;
+import java.util.Base64;
+import java.util.Properties;
+
+/** Entry point: parse options, start the server, stop it on SIGINT/SIGTERM. */
+public final class Main {
+    private Main() {}
+
+    static String version() {
+        try (InputStream in = Main.class.getResourceAsStream("/version.properties")) {
+            Properties p = new Properties();
+            if (in != null) {
+                p.load(in);
+            }
+            return p.getProperty("version", "dev");
+        } catch (IOException e) {
+            return "dev";
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        if (args.length >= 1 && args[0].equals("hash-password")) {
+            Passwords.cli();
+            return;
+        }
+        Config cfg;
+        try {
+            cfg = Config.parse(args, System.getenv());
+        } catch (IllegalArgumentException e) {
+            System.err.println("jconsole-web: " + e.getMessage());
+            System.err.println("Try --help.");
+            System.exit(2);
+            return;
+        }
+        if (cfg.help) {
+            System.out.print(Config.USAGE);
+            return;
+        }
+        if (cfg.version) {
+            System.out.println(version());
+            return;
+        }
+        try {
+            cfg.validate();
+        } catch (IllegalArgumentException e) {
+            System.err.println("jconsole-web: " + e.getMessage());
+            System.exit(2);
+            return;
+        }
+        if (cfg.auth.equals("token") && cfg.token == null) {
+            byte[] b = new byte[24];
+            new SecureRandom().nextBytes(b);
+            cfg.token = Base64.getUrlEncoder().withoutPadding().encodeToString(b);
+            cfg.tokenGenerated = true;
+        }
+
+        Targets targets = new Targets(cfg);
+        WebServer server = new WebServer(cfg, targets);
+        server.start();
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            server.stop();
+            targets.close();
+        }, "shutdown"));
+
+        String shown = cfg.host.equals("0.0.0.0") || cfg.host.equals("::") ? "localhost" : cfg.host;
+        String hostPart = shown.contains(":") ? "[" + shown + "]" : shown;
+        System.out.println("jconsole-web " + version() + " listening on http://" + hostPart + ":" + server.port() + "/");
+        switch (cfg.auth) {
+            case "token" -> {
+                if (cfg.tokenGenerated) {
+                    System.out.println("Open http://" + hostPart + ":" + server.port() + "/?token=" + cfg.token);
+                } else {
+                    System.out.println("Sign in with the configured token.");
+                }
+            }
+            case "none" -> System.out.println("WARNING: authentication is off (--auth none): anyone who can reach this port has access.");
+            default -> System.out.println("Authentication: " + cfg.auth);
+        }
+        if (cfg.allowWrite && cfg.auth.equals("none")) {
+            System.out.println("WARNING: --allow-write without authentication.");
+        } else if (cfg.allowWrite) {
+            System.out.println("WARNING: --allow-write is on: signed-in users can invoke MBean operations.");
+        }
+        Thread.currentThread().join();
+    }
+}

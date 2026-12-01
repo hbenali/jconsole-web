@@ -1,0 +1,794 @@
+package io.github.hbenali.jconsoleweb;
+
+import com.sun.net.httpserver.Headers;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import io.github.hbenali.jconsoleweb.Auth.AuthException;
+import io.github.hbenali.jconsoleweb.Auth.Principal;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.management.InstanceNotFoundException;
+import javax.management.MalformedObjectNameException;
+import javax.management.ObjectName;
+
+/** HTTP layer: static UI, sign-in for every auth mode, JSON API, server-sent events. */
+final class WebServer {
+    static final String COOKIE = "jcw_session";
+    static final String OIDC_COOKIE = "jcw_oidc";
+    private static final int MAX_BODY = 64 * 1024;
+    private static final int MAX_STREAMS = 16;
+    private static final Set<String> STATIC = Set.of("app.js", "style.css", "favicon.svg");
+
+    private final Config cfg;
+    private final Targets targets;
+    private final Auth auth;
+    private final Map<String, byte[]> assets = new ConcurrentHashMap<>();
+    private final AtomicInteger streams = new AtomicInteger();
+    private final Set<String> allowedHosts = new HashSet<>();
+    private final Set<String> allowedOrigins = new HashSet<>();
+    private final boolean enforceHost;
+    private final boolean secureCookies;
+    private HttpServer http;
+    private ExecutorService pool;
+
+    WebServer(Config cfg, Targets targets) {
+        this.cfg = cfg;
+        this.targets = targets;
+        this.auth = new Auth(cfg);
+        boolean loopback = Config.isLoopback(cfg.host);
+        // DNS-rebinding guard: only when we are loopback-only or the operator listed names.
+        this.enforceHost = loopback || !cfg.allowedHosts.isEmpty();
+        allowedHosts.addAll(cfg.allowedHosts);
+        allowedOrigins.addAll(cfg.allowedOrigins);
+        boolean secure = false;
+        if (cfg.publicUrl != null) {
+            URI u = URI.create(cfg.publicUrl);
+            allowedHosts.add((u.getPort() >= 0 ? u.getHost() + ":" + u.getPort() : u.getHost()).toLowerCase(Locale.ROOT));
+            allowedHosts.add(u.getHost().toLowerCase(Locale.ROOT));
+            allowedOrigins.add(cfg.publicUrl.replaceAll("/+$", "").toLowerCase(Locale.ROOT));
+            secure = "https".equals(u.getScheme());
+        }
+        this.secureCookies = secure;
+        if (loopback) {
+            allowedHosts.addAll(List.of("localhost", "127.0.0.1", "[::1]"));
+        }
+        allowedHosts.add(cfg.host.toLowerCase(Locale.ROOT));
+    }
+
+    void start() throws IOException {
+        http = HttpServer.create(new InetSocketAddress(cfg.host, cfg.port), 0);
+        pool = Executors.newCachedThreadPool(r -> {
+            Thread t = new Thread(r, "http");
+            t.setDaemon(true);
+            return t;
+        });
+        http.setExecutor(pool);
+        http.createContext("/", this::handle);
+        http.start();
+    }
+
+    int port() {
+        return http.getAddress().getPort();
+    }
+
+    void stop() {
+        if (http != null) {
+            http.stop(0);
+        }
+        if (pool != null) {
+            pool.shutdownNow();
+        }
+    }
+
+    // ---- request entry ----------------------------------------------------
+
+    private void handle(HttpExchange ex) throws IOException {
+        try {
+            securityHeaders(ex.getResponseHeaders());
+            if (enforceHost && !hostAllowed(ex)) {
+                text(ex, 421, "unknown Host header (use --allowed-host to add it)");
+                return;
+            }
+            route(ex);
+        } catch (Throwable t) {
+            try {
+                text(ex, 500, "internal error");
+            } catch (IOException | RuntimeException ignored) {
+                // response already started
+            }
+        } finally {
+            ex.close();
+        }
+    }
+
+    private static String client(HttpExchange ex) {
+        return ex.getRemoteAddress().getAddress().getHostAddress();
+    }
+
+    private void route(HttpExchange ex) throws Exception {
+        String method = ex.getRequestMethod();
+        URI uri = ex.getRequestURI();
+        String path = uri.getRawPath();
+        boolean read = method.equals("GET") || method.equals("HEAD");
+
+        if (path.equals("/login") && method.equals("POST")) {
+            login(ex);
+            return;
+        }
+        if (path.equals("/logout") && method.equals("POST")) {
+            if (!sameOrigin(ex)) {
+                text(ex, 403, "cross-origin request refused");
+                return;
+            }
+            auth.endSession(sessionCookie(ex, COOKIE));
+            ex.getResponseHeaders().add("Set-Cookie", cookie(COOKIE, "", 0, "Strict"));
+            redirect(ex, 303, "/");
+            return;
+        }
+        if (auth.oidc != null && read && path.equals("/oidc/login")) {
+            oidcLogin(ex);
+            return;
+        }
+        if (auth.oidc != null && read && path.equals("/oidc/callback")) {
+            oidcCallback(ex);
+            return;
+        }
+        if (path.startsWith("/api/")) {
+            Principal who;
+            try {
+                who = principal(ex);
+            } catch (AuthException e) {
+                json(ex, e.status, Json.obj("error", e.getMessage()));
+                return;
+            }
+            if (who == null) {
+                if (auth.mode.equals("basic")) {
+                    ex.getResponseHeaders().set("WWW-Authenticate", "Basic realm=\"jconsole-web\", charset=\"UTF-8\"");
+                }
+                json(ex, 401, Json.obj("error", "sign in required"));
+                return;
+            }
+            if (!read && !sameOrigin(ex)) {
+                json(ex, 403, Json.obj("error", "cross-origin request refused"));
+                return;
+            }
+            api(ex, path.substring(5), method, who);
+            return;
+        }
+        if (!read) {
+            text(ex, 405, "method not allowed");
+            return;
+        }
+        if (path.equals("/")) {
+            index(ex);
+            return;
+        }
+        String name = path.substring(1);
+        if (STATIC.contains(name)) {
+            asset(ex, name, 200);
+            return;
+        }
+        text(ex, 404, "not found");
+    }
+
+    /** The page at "/": the app when signed in, otherwise whatever the mode needs to sign in. */
+    private void index(HttpExchange ex) throws Exception {
+        if (auth.mode.equals("token")) {
+            String q = queryParam(ex.getRequestURI(), "token");
+            if (q != null) {
+                Principal p;
+                try {
+                    p = auth.verifyToken(q, client(ex));
+                } catch (AuthException e) {
+                    text(ex, e.status, e.getMessage());
+                    return;
+                }
+                if (p == null) {
+                    loginPage(ex, 401, "Wrong token.");
+                    return;
+                }
+                ex.getResponseHeaders().add("Set-Cookie", cookie(COOKIE, auth.newSession(p), Auth.SESSION_MS / 1000, "Strict"));
+                redirect(ex, 302, "/");
+                return;
+            }
+        }
+        Principal who;
+        try {
+            who = principal(ex);
+        } catch (AuthException e) {
+            text(ex, e.status, e.getMessage());
+            return;
+        }
+        if (who != null) {
+            asset(ex, "index.html", 200);
+            return;
+        }
+        switch (auth.mode) {
+            case "basic" -> {
+                ex.getResponseHeaders().set("WWW-Authenticate", "Basic realm=\"jconsole-web\", charset=\"UTF-8\"");
+                text(ex, 401, "sign in required");
+            }
+            case "oidc" -> redirect(ex, 302, "/oidc/login");
+            default -> loginPage(ex, 200, "");
+        }
+    }
+
+    // ---- who is calling -----------------------------------------------------
+
+    /** The signed-in user, or null. Throws for failures that deserve their own status (proxy mode, throttling). */
+    private Principal principal(HttpExchange ex) throws AuthException {
+        switch (auth.mode) {
+            case "none":
+                return new Principal("anonymous", auth.isAdmin("anonymous", null));
+            case "header":
+                return auth.fromHeader(ex.getRemoteAddress().getAddress(), ex.getRequestHeaders());
+            default:
+                break;
+        }
+        Principal p = auth.fromSession(sessionCookie(ex, COOKIE));
+        if (p != null) {
+            return p;
+        }
+        String authz = ex.getRequestHeaders().getFirst("Authorization");
+        if (auth.mode.equals("token") && authz != null && authz.regionMatches(true, 0, "Bearer ", 0, 7)
+                && auth.bearerOk(authz.substring(7).strip())) {
+            return new Principal("token", auth.isAdmin("token", null));
+        }
+        if (auth.mode.equals("basic")) {
+            p = auth.verifyBasic(authz, client(ex));
+            if (p != null) {
+                // remember it, so the password hash is not recomputed on every request
+                ex.getResponseHeaders().add("Set-Cookie", cookie(COOKIE, auth.newSession(p), Auth.SESSION_MS / 1000, "Strict"));
+            }
+            return p;
+        }
+        return null;
+    }
+
+    // ---- security ---------------------------------------------------------
+
+    private static void securityHeaders(Headers h) {
+        h.set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; "
+                + "img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+        h.set("X-Content-Type-Options", "nosniff");
+        h.set("X-Frame-Options", "DENY");
+        h.set("Referrer-Policy", "no-referrer");
+        h.set("Cross-Origin-Opener-Policy", "same-origin");
+        h.set("Cross-Origin-Resource-Policy", "same-origin");
+        h.set("Cache-Control", "no-store");
+    }
+
+    private boolean hostAllowed(HttpExchange ex) {
+        String h = ex.getRequestHeaders().getFirst("Host");
+        if (h == null) {
+            return false;
+        }
+        h = h.toLowerCase(Locale.ROOT);
+        if (allowedHosts.contains(h)) {
+            return true;
+        }
+        int colon = h.lastIndexOf(':');
+        if (colon > 0 && h.indexOf(']') < colon) {
+            h = h.substring(0, colon);
+        }
+        return allowedHosts.contains(h);
+    }
+
+    /** CSRF guard for state-changing requests: Origin must match Host (or a configured origin). */
+    private boolean sameOrigin(HttpExchange ex) {
+        Headers h = ex.getRequestHeaders();
+        String origin = h.getFirst("Origin");
+        if (origin != null) {
+            if (allowedOrigins.contains(origin.toLowerCase(Locale.ROOT))) {
+                return true;
+            }
+            try {
+                URI o = URI.create(origin);
+                String host = o.getHost() == null ? "" : o.getHost();
+                String authority = o.getPort() >= 0 ? host + ":" + o.getPort() : host;
+                if (host.contains(":")) {
+                    authority = "[" + host + "]" + (o.getPort() >= 0 ? ":" + o.getPort() : "");
+                }
+                String reqHost = h.getFirst("Host");
+                return reqHost != null && authority.equalsIgnoreCase(reqHost);
+            } catch (IllegalArgumentException e) {
+                return false;
+            }
+        }
+        String site = h.getFirst("Sec-Fetch-Site");
+        return site == null || site.equals("same-origin") || site.equals("none");
+    }
+
+    private String sessionCookie(HttpExchange ex, String name) {
+        List<String> cookies = ex.getRequestHeaders().get("Cookie");
+        if (cookies == null) {
+            return null;
+        }
+        for (String line : cookies) {
+            for (String part : line.split(";")) {
+                String p = part.strip();
+                if (p.startsWith(name + "=")) {
+                    return p.substring(name.length() + 1);
+                }
+            }
+        }
+        return null;
+    }
+
+    private String cookie(String name, String value, long maxAge, String sameSite) {
+        return name + "=" + value + "; Path=/; HttpOnly; SameSite=" + sameSite + "; Max-Age=" + maxAge
+                + (secureCookies ? "; Secure" : "");
+    }
+
+    // ---- sign-in ------------------------------------------------------------
+
+    private void login(HttpExchange ex) throws IOException {
+        if (!auth.mode.equals("token") && !auth.mode.equals("form")) {
+            text(ex, 404, "not found");
+            return;
+        }
+        if (!sameOrigin(ex)) {
+            text(ex, 403, "cross-origin request refused");
+            return;
+        }
+        String ct = String.valueOf(ex.getRequestHeaders().getFirst("Content-Type")).toLowerCase(Locale.ROOT);
+        String body = readBody(ex);
+        Map<String, String> in = new LinkedHashMap<>();
+        boolean form = ct.startsWith("application/x-www-form-urlencoded");
+        if (form) {
+            for (String k : List.of("token", "username", "password")) {
+                String v = formParam(body, k);
+                if (v != null) {
+                    in.put(k, v);
+                }
+            }
+        } else if (ct.startsWith("application/json")) {
+            try {
+                if (Json.parse(body) instanceof Map<?, ?> m) {
+                    for (String k : List.of("token", "username", "password")) {
+                        if (m.get(k) instanceof String s) {
+                            in.put(k, s);
+                        }
+                    }
+                }
+            } catch (Json.ParseException e) {
+                // treated as missing credentials
+            }
+        }
+        Principal p = null;
+        String error = "Wrong token.";
+        try {
+            if (auth.mode.equals("token")) {
+                p = auth.verifyToken(in.get("token"), client(ex));
+            } else {
+                error = "Wrong user name or password.";
+                p = auth.verifyPassword(in.get("username"), in.get("password"), client(ex));
+            }
+        } catch (AuthException e) {
+            if (e.status == 429) {
+                ex.getResponseHeaders().set("Retry-After", "60");
+            }
+            if (form) {
+                loginPage(ex, e.status, e.getMessage());
+            } else {
+                json(ex, e.status, Json.obj("error", e.getMessage()));
+            }
+            return;
+        }
+        if (p == null) {
+            if (form) {
+                loginPage(ex, 401, error);
+            } else {
+                json(ex, 401, Json.obj("error", error.toLowerCase(Locale.ROOT)));
+            }
+            return;
+        }
+        ex.getResponseHeaders().add("Set-Cookie", cookie(COOKIE, auth.newSession(p), Auth.SESSION_MS / 1000, "Strict"));
+        if (form) {
+            redirect(ex, 303, "/");
+        } else {
+            json(ex, 200, Json.obj("ok", true));
+        }
+    }
+
+    private void loginPage(HttpExchange ex, int status, String error) throws IOException {
+        String fields;
+        String hint;
+        if (auth.mode.equals("token")) {
+            hint = "Enter the access token printed in the terminal where the server was started.";
+            fields = "<label for=\"token\">Access token</label>"
+                    + "<input id=\"token\" name=\"token\" type=\"password\" autofocus required minlength=\"8\" autocomplete=\"off\">";
+        } else {
+            hint = "Sign in with your account.";
+            fields = "<label for=\"username\">User name</label>"
+                    + "<input id=\"username\" name=\"username\" type=\"text\" autofocus required autocomplete=\"username\">"
+                    + "<label for=\"password\">Password</label>"
+                    + "<input id=\"password\" name=\"password\" type=\"password\" required autocomplete=\"current-password\">";
+        }
+        String page = new String(resource("login.html"), StandardCharsets.UTF_8)
+                .replace("@@HINT@@", hint).replace("@@FIELDS@@", fields).replace("@@ERROR@@", escape(sentence(error)));
+        send(ex, status, "text/html; charset=utf-8", page.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** "wrong token" -> "Wrong token." for display on the sign-in page. */
+    private static String sentence(String s) {
+        if (s.isEmpty()) {
+            return s;
+        }
+        String t = Character.toUpperCase(s.charAt(0)) + s.substring(1);
+        return t.endsWith(".") ? t : t + ".";
+    }
+
+    private static String escape(String s) {
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
+    }
+
+    private void oidcLogin(HttpExchange ex) throws IOException {
+        try {
+            Oidc.Login l = auth.oidc.begin();
+            // Lax so the browser sends it back on the redirect from the identity provider
+            ex.getResponseHeaders().add("Set-Cookie", cookie(OIDC_COOKIE, l.state(), 600, "Lax"));
+            redirect(ex, 302, l.redirectUrl());
+        } catch (Oidc.OidcException e) {
+            text(ex, 502, "sign-in is unavailable: " + e.getMessage());
+        }
+    }
+
+    private void oidcCallback(HttpExchange ex) throws IOException {
+        URI uri = ex.getRequestURI();
+        String state = queryParam(uri, "state");
+        String code = queryParam(uri, "code");
+        String bound = sessionCookie(ex, OIDC_COOKIE);
+        ex.getResponseHeaders().add("Set-Cookie", cookie(OIDC_COOKIE, "", 0, "Lax"));
+        if (queryParam(uri, "error") != null) {
+            text(ex, 403, "the identity provider refused the sign-in");
+            return;
+        }
+        if (state == null || code == null || bound == null
+                || !MessageDigest.isEqual(state.getBytes(StandardCharsets.UTF_8), bound.getBytes(StandardCharsets.UTF_8))) {
+            text(ex, 400, "invalid sign-in response, start again at /");
+            return;
+        }
+        try {
+            String name = auth.oidc.authorize(auth.oidc.complete(code, state));
+            Principal p = new Principal(name, auth.isAdmin(name, null));
+            ex.getResponseHeaders().add("Set-Cookie", cookie(COOKIE, auth.newSession(p), Auth.SESSION_MS / 1000, "Strict"));
+            // A page that navigates by itself, instead of a redirect: the session cookie is Strict and
+            // a redirect chain that began on the identity provider's site would not carry it.
+            send(ex, 200, "text/html; charset=utf-8",
+                    ("<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"0;url=/\">"
+                            + "<title>Signing in</title><a href=\"/\">Continue</a>").getBytes(StandardCharsets.UTF_8));
+        } catch (Oidc.OidcException e) {
+            text(ex, 403, e.getMessage());
+        }
+    }
+
+    // ---- API --------------------------------------------------------------
+
+    private void api(HttpExchange ex, String rest, String method, Principal who) throws Exception {
+        String[] seg = rest.split("/");
+        for (int i = 0; i < seg.length; i++) {
+            seg[i] = URLDecoder.decode(seg[i].replace("+", "%2B"), StandardCharsets.UTF_8);
+        }
+        try {
+            if (seg.length == 1 && seg[0].equals("info") && method.equals("GET")) {
+                json(ex, 200, Json.obj("version", Main.version(), "allowWrite", cfg.allowWrite && who.admin(),
+                        "allowConnect", cfg.allowConnect && who.admin(), "intervalMs", cfg.intervalMs,
+                        "user", who.name(), "auth", auth.mode, "canSignOut", auth.canSignOut()));
+                return;
+            }
+            if (seg.length == 1 && seg[0].equals("vms") && method.equals("GET")) {
+                List<Object> out = new java.util.ArrayList<>();
+                for (Targets.Vm v : targets.list()) {
+                    out.add(targets.describe(v));
+                }
+                json(ex, 200, out);
+                return;
+            }
+            if (seg.length == 2 && seg[0].equals("vms") && seg[1].equals("connect") && method.equals("POST")) {
+                connectDynamic(ex, who);
+                return;
+            }
+            if (seg.length >= 2 && seg[0].equals("vms") && seg[1].matches("[A-Za-z0-9]{1,24}")) {
+                vm(ex, seg, method, who);
+                return;
+            }
+            json(ex, 404, Json.obj("error", "not found"));
+        } catch (Targets.TargetException e) {
+            json(ex, e.status, Json.obj("error", e.getMessage()));
+        } catch (IllegalArgumentException | Json.ParseException e) {
+            json(ex, 400, Json.obj("error", e.getMessage()));
+        }
+    }
+
+    private void connectDynamic(HttpExchange ex, Principal who) throws Exception {
+        requireAdmin(who);
+        Map<String, Object> body = jsonBody(ex);
+        String id = targets.addDynamic(str(body, "name"), str(body, "url"));
+        try {
+            targets.getWithCredentials(id, str(body, "user"), str(body, "password"));
+        } catch (Targets.TargetException e) {
+            targets.close(id);
+            throw e;
+        }
+        json(ex, 200, Json.obj("id", id));
+    }
+
+    private void vm(HttpExchange ex, String[] seg, String method, Principal who) throws Exception {
+        String id = seg[1];
+        if (seg.length == 2 && method.equals("DELETE")) {
+            requireAdmin(who);
+            targets.close(id);
+            json(ex, 200, Json.obj("ok", true));
+            return;
+        }
+        if (seg.length < 3) {
+            json(ex, 404, Json.obj("error", "not found"));
+            return;
+        }
+        String what = seg[2];
+        boolean get = method.equals("GET");
+        boolean post = method.equals("POST");
+        if (!get && !post) {
+            json(ex, 405, Json.obj("error", "method not allowed"));
+            return;
+        }
+        if (post && !what.equals("connect")) {
+            requireWrite(ex, who);
+        }
+        Targets.Conn c = targets.get(id);
+        try {
+            if (get && what.equals("stream") && seg.length == 3) {
+                stream(ex, c);
+            } else if (get && what.equals("summary")) {
+                json(ex, 200, Metrics.summary(c.mbs));
+            } else if (get && what.equals("sample")) {
+                json(ex, 200, Metrics.sample(c.mbs));
+            } else if (get && what.equals("memory")) {
+                json(ex, 200, Metrics.memoryPools(c.mbs));
+            } else if (get && what.equals("threads") && seg.length == 3) {
+                json(ex, 200, Metrics.threads(c.mbs));
+            } else if (get && what.equals("threads") && seg.length == 4 && seg[3].equals("dump")) {
+                send(ex, 200, "text/plain; charset=utf-8", Metrics.threadDump(c.mbs).getBytes(StandardCharsets.UTF_8));
+            } else if (get && what.equals("threads") && seg.length == 4 && seg[3].matches("\\d{1,18}")) {
+                Map<String, Object> t = Metrics.thread(c.mbs, Long.parseLong(seg[3]), 100);
+                if (t == null) {
+                    json(ex, 404, Json.obj("error", "thread has ended"));
+                } else {
+                    json(ex, 200, t);
+                }
+            } else if (get && what.equals("mbeans")) {
+                json(ex, 200, MBeans.tree(c.mbs));
+            } else if (get && what.equals("mbean")) {
+                json(ex, 200, MBeans.detail(c.mbs, objectName(queryParam(ex.getRequestURI(), "name"))));
+            } else if (post && what.equals("gc")) {
+                Metrics.gc(c.mbs);
+                json(ex, 200, Json.obj("ok", true));
+            } else if (post && what.equals("attribute")) {
+                Map<String, Object> b = jsonBody(ex);
+                Object v = MBeans.setAttribute(c.mbs, objectName(str(b, "name")), str(b, "attribute"), b.get("value"));
+                json(ex, 200, Json.obj("value", v));
+            } else if (post && what.equals("invoke")) {
+                Map<String, Object> b = jsonBody(ex);
+                Object r = MBeans.invoke(c.mbs, objectName(str(b, "name")), str(b, "operation"),
+                        b.get("signature") instanceof List<?> l ? l : null, b.get("params") instanceof List<?> l ? l : null);
+                json(ex, 200, Json.obj("result", r));
+            } else {
+                json(ex, 404, Json.obj("error", "not found"));
+            }
+        } catch (InstanceNotFoundException e) {
+            json(ex, 404, Json.obj("error", "no such MBean"));
+        } catch (SecurityException e) {
+            json(ex, 403, Json.obj("error", "the JVM denied this: " + e.getMessage()));
+        } catch (IOException e) {
+            targets.drop(id);
+            json(ex, 502, Json.obj("error", "connection to the JVM lost: " + Targets.rootMessage(e)));
+        } catch (IllegalArgumentException | Json.ParseException e) {
+            throw e;
+        } catch (Exception e) {
+            json(ex, 500, Json.obj("error", Targets.rootMessage(e)));
+        }
+    }
+
+    private void requireAdmin(Principal who) throws Targets.TargetException {
+        if (!who.admin()) {
+            throw new Targets.TargetException(403, "your account is read-only", null);
+        }
+    }
+
+    private void requireWrite(HttpExchange ex, Principal who) throws IOException, Targets.TargetException {
+        if (!cfg.allowWrite) {
+            throw new Targets.TargetException(403, "write operations are disabled (start with --allow-write)", null);
+        }
+        requireAdmin(who);
+        String ct = String.valueOf(ex.getRequestHeaders().getFirst("Content-Type")).toLowerCase(Locale.ROOT);
+        if (!ct.startsWith("application/json")) {
+            throw new Targets.TargetException(415, "Content-Type must be application/json", null);
+        }
+    }
+
+    private static ObjectName objectName(String s) {
+        if (s == null || s.isEmpty() || s.length() > 2000) {
+            throw new IllegalArgumentException("a valid MBean name is required");
+        }
+        try {
+            ObjectName n = new ObjectName(s);
+            if (n.isPattern()) {
+                throw new IllegalArgumentException("patterns are not allowed");
+            }
+            return n;
+        } catch (MalformedObjectNameException e) {
+            throw new IllegalArgumentException("malformed MBean name");
+        }
+    }
+
+    // ---- SSE --------------------------------------------------------------
+
+    private void stream(HttpExchange ex, Targets.Conn c) throws IOException {
+        if (streams.incrementAndGet() > MAX_STREAMS) {
+            streams.decrementAndGet();
+            json(ex, 429, Json.obj("error", "too many open live streams"));
+            return;
+        }
+        try {
+            int interval = cfg.intervalMs;
+            String q = queryParam(ex.getRequestURI(), "interval");
+            if (q != null && q.matches("\\d{3,5}")) {
+                interval = Math.max(500, Math.min(10_000, Integer.parseInt(q)));
+            }
+            Headers h = ex.getResponseHeaders();
+            h.set("Content-Type", "text/event-stream; charset=utf-8");
+            h.set("Cache-Control", "no-cache");
+            h.set("X-Accel-Buffering", "no");
+            ex.sendResponseHeaders(200, 0);
+            OutputStream out = ex.getResponseBody();
+            while (true) {
+                String event;
+                boolean fatal = false;
+                try {
+                    event = "data: " + Json.write(Metrics.sample(c.mbs)) + "\n\n";
+                } catch (Exception e) {
+                    event = "event: lost\ndata: " + Json.write(Json.obj("error", Targets.rootMessage(e))) + "\n\n";
+                    fatal = true;
+                    targets.drop(c.id);
+                }
+                out.write(event.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                if (fatal) {
+                    return;
+                }
+                try {
+                    Thread.sleep(interval);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        } catch (IOException e) {
+            // browser went away
+        } finally {
+            streams.decrementAndGet();
+        }
+    }
+
+    // ---- helpers ----------------------------------------------------------
+
+    private static String readBody(HttpExchange ex) throws IOException {
+        try (InputStream in = ex.getRequestBody()) {
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                bo.write(buf, 0, n);
+                if (bo.size() > MAX_BODY) {
+                    throw new IllegalArgumentException("request body too large");
+                }
+            }
+            return bo.toString(StandardCharsets.UTF_8);
+        }
+    }
+
+    private static Map<String, Object> jsonBody(HttpExchange ex) throws IOException {
+        Object o = Json.parse(readBody(ex));
+        if (o instanceof Map<?, ?> m) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            m.forEach((k, v) -> out.put(String.valueOf(k), v));
+            return out;
+        }
+        throw new IllegalArgumentException("a JSON object is required");
+    }
+
+    private static String str(Map<String, Object> m, String k) {
+        return m.get(k) instanceof String s ? s : null;
+    }
+
+    private static String queryParam(URI uri, String name) {
+        String q = uri.getRawQuery();
+        if (q == null) {
+            return null;
+        }
+        return formParam(q, name);
+    }
+
+    private static String formParam(String body, String name) {
+        for (String pair : body.split("&")) {
+            int eq = pair.indexOf('=');
+            String k = eq < 0 ? pair : pair.substring(0, eq);
+            if (URLDecoder.decode(k, StandardCharsets.UTF_8).equals(name)) {
+                return eq < 0 ? "" : URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8);
+            }
+        }
+        return null;
+    }
+
+    private byte[] resource(String name) throws IOException {
+        byte[] data = assets.get(name);
+        if (data == null) {
+            try (InputStream in = WebServer.class.getResourceAsStream("/web/" + name)) {
+                if (in == null) {
+                    throw new IOException("missing resource " + name);
+                }
+                data = in.readAllBytes();
+                assets.put(name, data);
+            }
+        }
+        return data;
+    }
+
+    private void asset(HttpExchange ex, String name, int status) throws IOException {
+        byte[] data;
+        try {
+            data = resource(name);
+        } catch (IOException e) {
+            text(ex, 404, "not found");
+            return;
+        }
+        String type = name.endsWith(".js") ? "text/javascript; charset=utf-8"
+                : name.endsWith(".css") ? "text/css; charset=utf-8"
+                : name.endsWith(".svg") ? "image/svg+xml" : "text/html; charset=utf-8";
+        send(ex, status, type, data);
+    }
+
+    private static void redirect(HttpExchange ex, int status, String to) throws IOException {
+        ex.getResponseHeaders().set("Location", to);
+        send(ex, status, "text/plain; charset=utf-8", new byte[0]);
+    }
+
+    private static void json(HttpExchange ex, int status, Object body) throws IOException {
+        send(ex, status, "application/json; charset=utf-8", Json.write(body).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void text(HttpExchange ex, int status, String body) throws IOException {
+        send(ex, status, "text/plain; charset=utf-8", body.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void send(HttpExchange ex, int status, String type, byte[] body) throws IOException {
+        ex.getResponseHeaders().set("Content-Type", type);
+        boolean head = ex.getRequestMethod().equals("HEAD");
+        if (body.length == 0 || head) {
+            ex.sendResponseHeaders(status, -1);
+            return;
+        }
+        ex.sendResponseHeaders(status, body.length);
+        try (OutputStream out = ex.getResponseBody()) {
+            out.write(body);
+        }
+    }
+}

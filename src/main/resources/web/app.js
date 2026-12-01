@@ -1,0 +1,640 @@
+'use strict';
+/* jconsole-web UI. No build step, no innerHTML: every value from a JVM goes through textContent. */
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const state = { info: {}, vm: null, tab: 'overview', es: null, samples: [], mbean: null, thread: null, poll: null, sort: { key: 'id', dir: 1 }, stateFilter: null };
+  const MAX_POINTS = 120;
+
+  function el(tag, props, ...kids) {
+    const e = document.createElement(tag);
+    if (props) {
+      for (const [k, v] of Object.entries(props)) {
+        if (k === 'class') e.className = v;
+        else if (k === 'text') e.textContent = v;
+        else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+        else if (v !== false && v != null) e.setAttribute(k, v === true ? '' : v);
+      }
+    }
+    for (const k of kids) if (k != null) e.append(k);
+    return e;
+  }
+  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+
+  async function api(path, opts) {
+    const o = Object.assign({ headers: {} }, opts);
+    if (o.body !== undefined) {
+      o.headers['Content-Type'] = 'application/json';
+      o.body = JSON.stringify(o.body);
+    }
+    const r = await fetch('/api/' + path, o);
+    if (r.status === 401) { location.reload(); throw new Error('signed out'); }
+    const text = await r.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch (_) { data = text; }
+    if (!r.ok) throw new Error((data && data.error) || r.statusText);
+    return data;
+  }
+
+  function bytes(n) {
+    if (n == null || n < 0) return 'n/a';
+    n = Number(n);
+    const u = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+    let i = 0;
+    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+    return (i ? n.toFixed(1) : n) + ' ' + u[i];
+  }
+  const num = (n) => (n == null ? 'n/a' : Number(n).toLocaleString());
+  function dur(ms) {
+    let s = Math.floor(ms / 1000);
+    const d = Math.floor(s / 86400); s %= 86400;
+    const h = Math.floor(s / 3600); s %= 3600;
+    const m = Math.floor(s / 60); s %= 60;
+    return (d ? d + 'd ' : '') + (h || d ? h + 'h ' : '') + m + 'm ' + s + 's';
+  }
+  function setDot(k) { $('dot').className = 'dot ' + k; }
+  function banner(msg) {
+    const b = $('banner');
+    b.hidden = !msg;
+    b.textContent = msg || '';
+  }
+
+  // ---- charts -----------------------------------------------------------
+
+  function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+
+  function drawChart(canvas, series, opts, ts) {
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!w || !h) return;
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    const g = canvas.getContext('2d');
+    g.scale(dpr, dpr);
+    g.clearRect(0, 0, w, h);
+    const left = 68, bottom = 34, top = 8, right = 8;
+    const pw = w - left - right, ph = h - top - bottom;
+    let max = opts.max;
+    if (max == null) {
+      max = 0;
+      for (const s of series) for (const v of s.data) if (v != null && v > max) max = v;
+      max = niceMax(max);
+    }
+    const n = series[0].data.length;
+    const xAt = (i) => left + pw * (MAX_POINTS - n + i) / (MAX_POINTS - 1);
+    const yAt = (v) => top + ph - (ph * Math.min(v, max)) / (max || 1);
+    g.font = '11px system-ui, sans-serif';
+    g.textBaseline = 'middle';
+    g.lineWidth = 1;
+    for (let i = 0; i <= 4; i++) {
+      const y = Math.round(top + ph - (ph * i) / 4) + 0.5;
+      g.strokeStyle = css('--grid');
+      g.beginPath(); g.moveTo(left, y); g.lineTo(w - right, y); g.stroke();
+      g.fillStyle = css('--muted');
+      g.textAlign = 'right';
+      g.fillText(opts.fmt(max * i / 4), left - 6, y);
+    }
+    if (ts && ts.length) {
+      g.textBaseline = 'top';
+      g.fillStyle = css('--muted');
+      // the first label only when it does not run into the last one
+      if (xAt(n - 1) - xAt(0) > 150) {
+        g.textAlign = 'left';
+        g.fillText(clock(ts[0]), xAt(0), top + ph + 4);
+      }
+      g.textAlign = 'right';
+      g.fillText(clock(ts[ts.length - 1]), xAt(n - 1) + 4, top + ph + 4);
+    }
+    series.forEach((s, idx) => {
+      const col = css('--c' + (idx + 1));
+      g.beginPath();
+      let started = false;
+      s.data.forEach((v, i) => {
+        if (v == null) { started = false; return; }
+        if (!started) { g.moveTo(xAt(i), yAt(v)); started = true; } else g.lineTo(xAt(i), yAt(v));
+      });
+      g.strokeStyle = col; g.lineWidth = 1.8; g.lineJoin = 'round'; g.stroke();
+      if (idx === 0 && n > 1 && s.data.every((v) => v != null)) {
+        g.lineTo(xAt(n - 1), top + ph); g.lineTo(xAt(0), top + ph); g.closePath();
+        const grad = g.createLinearGradient(0, top, 0, top + ph);
+        grad.addColorStop(0, col + '55'); grad.addColorStop(1, col + '00');
+        g.fillStyle = grad; g.fill();
+      }
+      // legend
+      g.textBaseline = 'top';
+      const lx = left + idx * 110;
+      g.fillStyle = col; g.fillRect(lx, h - 12, 10, 3);
+      g.fillStyle = css('--muted'); g.textAlign = 'left';
+      g.fillText(s.name, lx + 14, h - 16);
+    });
+    canvas._chart = { series, ts, opts, left, pw, n, xAt };
+  }
+  const clock = (t) => new Date(t).toLocaleTimeString([], { hour12: false });
+
+  function attachTooltips() {
+    const tip = $('tip');
+    for (const c of document.querySelectorAll('canvas')) {
+      c.addEventListener('mousemove', (e) => {
+        const ch = c._chart;
+        if (!ch) return;
+        const r = c.getBoundingClientRect();
+        const x = e.clientX - r.left;
+        let best = 0, bd = Infinity;
+        for (let i = 0; i < ch.n; i++) { const d = Math.abs(ch.xAt(i) - x); if (d < bd) { bd = d; best = i; } }
+        if (bd > 30) { tip.hidden = true; return; }
+        clear(tip);
+        tip.append(el('div', { class: 'muted', text: ch.ts ? clock(ch.ts[best]) : '' }));
+        ch.series.forEach((s, i) => {
+          const v = s.data[best];
+          tip.append(el('div', null, el('span', { class: 'sw sw' + (i + 1) }), s.name + ': ' + (v == null ? 'n/a' : ch.opts.fmt(v))));
+        });
+        tip.hidden = false;
+        tip.style.left = Math.min(e.clientX + 14, window.innerWidth - tip.offsetWidth - 8) + 'px';
+        tip.style.top = (e.clientY + 14) + 'px';
+      });
+      c.addEventListener('mouseleave', () => { tip.hidden = true; });
+    }
+  }
+
+  function niceMax(v) {
+    if (v <= 0) return 1;
+    const p = Math.pow(10, Math.floor(Math.log10(v)));
+    for (const m of [1, 2, 5, 10]) if (v <= m * p) return m * p;
+    return v;
+  }
+
+  function redraw() {
+    const s = state.samples;
+    if (!s.length) return;
+    const ts = s.map((x) => x.ts);
+    const last = s[s.length - 1];
+    $('v-heap').textContent = bytes(last.heap.used) + ' of ' + bytes(last.heap.committed) + ' committed';
+    $('v-threads').textContent = last.threads.live + ' live, peak ' + last.threads.peak;
+    $('v-classes').textContent = num(last.classes.loaded) + ' loaded, ' + num(last.classes.unloaded) + ' unloaded';
+    $('v-cpu').textContent = last.cpu.process == null ? 'n/a' : (last.cpu.process * 100).toFixed(1) + '%';
+    $('s-uptime').textContent = dur(last.uptime);
+    const hmax = last.heap.max > 0 ? last.heap.max : last.heap.committed;
+    $('s-heap').textContent = bytes(last.heap.used) + ' / ' + bytes(hmax);
+    $('m-heap').style.width = Math.min(100, (last.heap.used / hmax) * 100).toFixed(1) + '%';
+    $('s-nonheap').textContent = bytes(last.nonHeap.used);
+    $('s-threads').textContent = last.threads.live + ' (' + last.threads.daemon + ' daemon)';
+    $('s-cpu').textContent = last.cpu.process == null ? 'n/a' : (last.cpu.process * 100).toFixed(1) + '%';
+    $('m-cpu').style.width = ((last.cpu.process || 0) * 100).toFixed(1) + '%';
+    $('s-gc').textContent = num(last.gc.count) + ' runs · ' + num(last.gc.timeMs) + ' ms';
+    drawChart($('c-heap'), [
+      { name: 'used', data: s.map((x) => x.heap.used) },
+      { name: 'committed', data: s.map((x) => x.heap.committed) },
+    ], { fmt: bytes }, ts);
+    drawChart($('c-threads'), [
+      { name: 'live', data: s.map((x) => x.threads.live) },
+      { name: 'daemon', data: s.map((x) => x.threads.daemon) },
+    ], { fmt: (v) => Math.round(v) }, ts);
+    drawChart($('c-classes'), [{ name: 'loaded', data: s.map((x) => x.classes.loaded) }], { fmt: (v) => Math.round(v) }, ts);
+    drawChart($('c-cpu'), [
+      { name: 'process', data: s.map((x) => x.cpu.process) },
+      { name: 'system', data: s.map((x) => x.cpu.system) },
+    ], { max: 1, fmt: (v) => Math.round(v * 100) + '%' }, ts);
+  }
+
+  // ---- live stream ------------------------------------------------------
+
+  function stopStream() {
+    if (state.es) { state.es.close(); state.es = null; }
+    if (state.poll) { clearInterval(state.poll); state.poll = null; }
+  }
+
+  function startStream() {
+    stopStream();
+    state.samples = [];
+    redraw();
+    if (!state.vm) return;
+    $('status').textContent = 'connecting…'; setDot('wait');
+    const es = new EventSource('/api/vms/' + encodeURIComponent(state.vm) + '/stream');
+    state.es = es;
+    es.onmessage = (ev) => {
+      banner('');
+      $('status').textContent = 'live'; setDot('ok');
+      state.samples.push(JSON.parse(ev.data));
+      if (state.samples.length > MAX_POINTS) state.samples.shift();
+      redraw();
+    };
+    es.addEventListener('lost', (ev) => {
+      es.close();
+      let msg = 'connection lost';
+      try { msg += ': ' + JSON.parse(ev.data).error; } catch (_) { /* keep default */ }
+      banner(msg + '. Pick the JVM again to reconnect.');
+      $('status').textContent = 'disconnected'; setDot('bad');
+    });
+    es.onerror = () => {
+      if (es.readyState === EventSource.CLOSED) {
+        $('status').textContent = 'disconnected'; setDot('bad');
+        // the browser gave up (e.g. HTTP error): look at the reason
+        api('vms/' + encodeURIComponent(state.vm) + '/sample').catch((e) => banner(e.message));
+      }
+    };
+  }
+
+  // ---- tabs -------------------------------------------------------------
+
+  function showTab(name) {
+    state.tab = name;
+    for (const b of document.querySelectorAll('#tabs button')) b.classList.toggle('active', b.dataset.tab === name);
+    for (const s of document.querySelectorAll('main > section')) s.hidden = s.id !== 'tab-' + name;
+    loadTab();
+  }
+
+  function loadTab() {
+    if (!state.vm) return;
+    const run = { overview: redraw, memory: loadMemory, threads: loadThreads, mbeans: loadMBeans, summary: loadSummary }[state.tab];
+    Promise.resolve(run()).catch((e) => banner(e.message));
+  }
+
+  const vmPath = (p) => 'vms/' + encodeURIComponent(state.vm) + '/' + p;
+
+  async function loadMemory() {
+    const pools = await api(vmPath('memory'));
+    const tb = $('poolTable').tBodies[0];
+    clear(tb);
+    for (const p of pools) {
+      const u = p.usage;
+      const pct = u && u.max > 0 ? Math.min(100, (u.used / u.max) * 100) : u && u.committed > 0 ? Math.min(100, (u.used / u.committed) * 100) : 0;
+      const meter = el('div', { class: 'meter' }, el('span'));
+      meter.firstChild.style.width = pct.toFixed(1) + '%';
+      tb.append(el('tr', null,
+        el('td', { text: p.name }), el('td', { text: p.type }),
+        el('td', { class: 'num', text: u ? bytes(u.used) : 'n/a' }),
+        el('td', { class: 'num', text: u ? bytes(u.committed) : 'n/a' }),
+        el('td', { class: 'num', text: u ? bytes(u.max) : 'n/a' }),
+        el('td', { class: 'num', text: p.peak ? bytes(p.peak.used) : 'n/a' }),
+        el('td', { class: 'bar' }, meter)));
+    }
+    const last = state.samples[state.samples.length - 1];
+    if (last) {
+      $('gcInfo').textContent = last.gc.collectors.map((c) => c.name + ': ' + num(c.count) + ' runs, ' + num(c.timeMs) + ' ms').join(' · ');
+    }
+  }
+
+  let lastThreads = null;
+
+  async function loadThreads() {
+    lastThreads = await api(vmPath('threads'));
+    renderThreads();
+    if (state.thread != null) showThread(state.thread, true);
+  }
+
+  function renderThreads() {
+    const d = lastThreads;
+    if (!d) return;
+    const filter = $('threadFilter').value.toLowerCase();
+    const dead = new Set(d.deadlocked.map(String));
+    $('threadInfo').textContent = d.threads.length + ' live, peak ' + d.peak;
+    const dl = $('deadlock');
+    dl.hidden = dead.size === 0;
+    dl.textContent = dead.size ? 'Deadlock detected between thread IDs: ' + [...dead].join(', ') : '';
+    const counts = {};
+    for (const t of d.threads) counts[t.state] = (counts[t.state] || 0) + 1;
+    const chips = $('stateChips');
+    clear(chips);
+    for (const st of Object.keys(counts).sort()) {
+      const c = el('button', { type: 'button', class: 'chip st-' + st + (state.stateFilter === st ? ' on' : ''), text: st + ' ' + counts[st] });
+      c.addEventListener('click', () => { state.stateFilter = state.stateFilter === st ? null : st; renderThreads(); });
+      chips.append(c);
+    }
+    const k = state.sort.key, dir = state.sort.dir;
+    const rows = d.threads.filter((t) => (!state.stateFilter || t.state === state.stateFilter)
+      && (!filter || t.name.toLowerCase().includes(filter) || t.state.toLowerCase().includes(filter)));
+    rows.sort((a, b) => {
+      const x = a[k], y = b[k];
+      if (x == null && y == null) return 0;
+      if (x == null) return 1;
+      if (y == null) return -1;
+      return (typeof x === 'string' ? x.localeCompare(y) : x - y) * dir;
+    });
+    for (const th of $('threadTable').tHead.rows[0].cells) {
+      th.classList.toggle('sorted', th.dataset.sort === k);
+      th.dataset.dir = th.dataset.sort === k ? (dir > 0 ? '▲' : '▼') : '';
+    }
+    const tb = $('threadTable').tBodies[0];
+    clear(tb);
+    for (const t of rows) {
+      const tr = el('tr', { 'data-tid': t.id, class: (dead.has(String(t.id)) ? 'dead ' : '') + (state.thread === t.id ? 'sel' : '') },
+        el('td', { class: 'num', text: t.id }), el('td', { text: t.name }),
+        el('td', null, el('span', { class: 'badge st-' + t.state, text: t.state })),
+        el('td', { class: 'num', text: t.cpuMs == null ? '' : num(t.cpuMs) }),
+        el('td', { class: 'num', text: num(t.blockedCount) }), el('td', { class: 'num', text: num(t.waitedCount) }));
+      tr.addEventListener('click', () => showThread(t.id));
+      tb.append(tr);
+    }
+    $('threadDump').href = '/api/' + vmPath('threads/dump');
+  }
+
+  async function showThread(id, quiet) {
+    state.thread = id;
+    for (const tr of $('threadTable').tBodies[0].rows) tr.classList.toggle('sel', tr.dataset.tid === String(id));
+    const pre = $('threadStack');
+    try {
+      const t = await api(vmPath('threads/' + id));
+      let s = '"' + t.name + '" #' + t.id + '\n  ' + t.state;
+      if (t.lock) s += ' on ' + t.lock + (t.lockOwnerName ? ' owned by "' + t.lockOwnerName + '"' : '');
+      s += '\n' + t.stack.map((l) => '\tat ' + l).join('\n');
+      if (t.lockedMonitors.length) s += '\n\nLocked monitors:\n' + t.lockedMonitors.map((l) => '\t- ' + l).join('\n');
+      pre.textContent = s;
+    } catch (e) {
+      if (!quiet) pre.textContent = e.message;
+    }
+  }
+
+  async function loadSummary() {
+    const s = await api(vmPath('summary'));
+    const body = $('summaryBody');
+    clear(body);
+    const kv = (title, rows) => {
+      body.append(el('h3', { text: title }));
+      const dl = el('dl', { class: 'kv' });
+      for (const [k, v] of rows) { dl.append(el('dt', { text: k }), el('dd', { text: v == null ? 'n/a' : String(v) })); }
+      body.append(dl);
+    };
+    kv('Virtual machine', [
+      ['VM', s.vmName + ' ' + s.vmVersion], ['Vendor', s.vmVendor], ['Process', s.name],
+      ['Started', new Date(s.startTime).toLocaleString()], ['Uptime', dur(s.uptime)],
+      ['Spec version', s.specVersion]]);
+    kv('Operating system', [
+      ['OS', [s.os.name, s.os.version, s.os.arch].filter(Boolean).join(' ')], ['Processors', s.os.processors],
+      ['Physical memory', bytes(s.os.physicalMemory)], ['Free physical memory', bytes(s.os.freePhysicalMemory)],
+      ['Committed virtual memory', bytes(s.os.committedVirtualMemory)],
+      ['Open file descriptors', s.os.openFileDescriptors == null ? null : num(s.os.openFileDescriptors) + ' of ' + num(s.os.maxFileDescriptors)]]);
+    kv('Memory', [
+      ['Heap', bytes(s.heap.used) + ' used, ' + bytes(s.heap.committed) + ' committed, ' + bytes(s.heap.max) + ' max'],
+      ['Non-heap', bytes(s.nonHeap.used) + ' used, ' + bytes(s.nonHeap.committed) + ' committed'],
+      ['Pending finalization', num(s.pendingFinalization)]]);
+    kv('Threads and classes', [
+      ['Live threads', s.threads.live], ['Peak', s.threads.peak], ['Daemon', s.threads.daemon], ['Started in total', num(s.threads.started)],
+      ['Classes loaded', num(s.classes.loaded)], ['Classes unloaded', num(s.classes.unloaded)], ['Classes in total', num(s.classes.total)]]);
+    kv('JVM arguments', s.inputArguments.length ? s.inputArguments.map((a, i) => [i + 1, a]) : [['', '(none)']]);
+    kv('Paths', [['Class path', s.classPath], ['Library path', s.libraryPath]]);
+    body.append(el('h3', { text: 'System properties' }));
+    const t = el('table', null, el('thead', null, el('tr', null, el('th', { text: 'Name' }), el('th', { text: 'Value' }))));
+    const tb = el('tbody');
+    for (const [k, v] of Object.entries(s.systemProperties)) tb.append(el('tr', null, el('td', { text: k }), el('td', { class: 'val', text: v })));
+    t.append(tb);
+    body.append(t);
+  }
+
+  // ---- MBeans -----------------------------------------------------------
+
+  let mbeanData = null;
+
+  async function loadMBeans() {
+    if (!mbeanData || mbeanData.vm !== state.vm) {
+      mbeanData = { vm: state.vm, tree: await api(vmPath('mbeans')) };
+    }
+    renderTree();
+  }
+
+  const unquote = (v) => (v.length > 1 && v[0] === '"' && v[v.length - 1] === '"' ? v.slice(1, -1).replace(/\\(.)/g, '$1') : v);
+  const openGroups = new Set();
+
+  /** domain > one group per key (in the order written in the name) > the last key is the leaf. */
+  function buildTree(mbeans, filter) {
+    const root = { children: new Map(), leaves: [], count: 0 };
+    for (const m of mbeans) {
+      if (filter && !m.name.toLowerCase().includes(filter)) continue;
+      let node = root;
+      // type first (the JConsole convention), then the other keys in the order they were written
+      const raw = m.keys.length ? m.keys : [['name', m.name]];
+      const keys = raw.filter((k) => k[0] === 'type').concat(raw.filter((k) => k[0] !== 'type'));
+      keys.forEach(([k, v], i) => {
+        const last = i === keys.length - 1;
+        const label = k === 'type' ? unquote(v) : k + '=' + unquote(v);
+        if (last) { node.leaves.push({ m, label: k === 'type' ? unquote(v) : unquote(v) }); }
+        else {
+          if (!node.children.has(label)) node.children.set(label, { children: new Map(), leaves: [], count: 0 });
+          node = node.children.get(label);
+        }
+      });
+    }
+    const count = (n) => { n.count = n.leaves.length; for (const c of n.children.values()) n.count += count(c); return n.count; };
+    count(root);
+    return root;
+  }
+
+  function renderNode(node, path, filter) {
+    const ul = el('ul');
+    const kids = [...node.children.entries()].sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }));
+    for (const [label, child] of kids) {
+      const p = path + '/' + label;
+      const det = el('details', { 'data-path': p });
+      // a single leaf with the same name as its group is shown as the group itself would be redundant
+      det.open = !!filter || openGroups.has(p) || (state.mbean && child.hasSel);
+      det.addEventListener('toggle', () => { if (det.open) openGroups.add(p); else openGroups.delete(p); });
+      det.append(el('summary', null, el('span', { text: label }), el('span', { class: 'count', text: String(child.count) })));
+      det.append(renderNode(child, p, filter));
+      ul.append(el('li', null, det));
+    }
+    const leaves = node.leaves.slice().sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
+    for (const l of leaves) {
+      const li = el('li', { class: 'leaf' + (state.mbean === l.m.name ? ' sel' : ''), text: l.label, title: l.m.name });
+      li.addEventListener('click', () => showMBean(l.m.name));
+      ul.append(li);
+    }
+    return ul;
+  }
+
+  function markSelected(node) {
+    let has = node.leaves.some((l) => l.m.name === state.mbean);
+    for (const c of node.children.values()) has = markSelected(c) || has;
+    node.hasSel = has;
+    return has;
+  }
+
+  function renderTree() {
+    const f = $('mbeanFilter').value.toLowerCase();
+    const root = $('mbeanTree');
+    clear(root);
+    let shown = 0;
+    for (const d of mbeanData.tree) {
+      const tree = buildTree(d.mbeans, f);
+      if (!tree.count) continue;
+      shown += tree.count;
+      markSelected(tree);
+      const p = d.domain;
+      const det = el('details', { 'data-path': p, class: 'domain' });
+      det.open = !!f || openGroups.has(p) || (state.mbean && tree.hasSel);
+      det.addEventListener('toggle', () => { if (det.open) openGroups.add(p); else openGroups.delete(p); });
+      det.append(el('summary', null, el('span', { text: d.domain }), el('span', { class: 'count', text: String(tree.count) })), renderNode(tree, p, f));
+      root.append(el('li', null, det));
+    }
+    $('mbeanCount').textContent = shown + ' MBeans';
+  }
+
+  function setAllGroups(open) {
+    for (const d of $('mbeanTree').querySelectorAll('details')) d.open = open;
+  }
+
+  async function showMBean(name) {
+    state.mbean = name;
+    renderTree();
+    const box = $('mbeanDetail');
+    clear(box);
+    box.append(el('p', { class: 'muted', text: 'Loading…' }));
+    let d;
+    try {
+      d = await api(vmPath('mbean?name=' + encodeURIComponent(name)));
+    } catch (e) {
+      clear(box);
+      box.append(el('p', { class: 'error', text: e.message }));
+      return;
+    }
+    clear(box);
+    box.append(el('h3', { text: d.name }), el('p', { class: 'muted', text: d.className || '' }));
+    const writable = state.info.allowWrite;
+    if (d.attributes.length) {
+      box.append(el('h3', { text: 'Attributes' }));
+      const tb = el('tbody');
+      for (const a of d.attributes) {
+        const valCell = el('td', { class: 'val' });
+        if (a.error) {
+          valCell.append(el('span', { class: 'error', text: a.error }));
+        } else if (a.readable) {
+          valCell.append(renderValue(a.value));
+        } else {
+          valCell.textContent = '(write-only)';
+        }
+        if (a.editable && writable) {
+          const input = el('input', { value: a.readable && a.value != null && typeof a.value !== 'object' ? String(a.value) : '', 'aria-label': 'new value of ' + a.name });
+          const msg = el('span', { class: 'muted' });
+          const btn = el('button', { type: 'button', text: 'Set' });
+          btn.addEventListener('click', async () => {
+            try {
+              const r = await api(vmPath('attribute'), { method: 'POST', body: { name: d.name, attribute: a.name, value: input.value } });
+              if (valCell.firstChild) valCell.replaceChild(renderValue(r.value), valCell.firstChild);
+              msg.textContent = ' saved';
+            } catch (e) { msg.textContent = ' ' + e.message; }
+          });
+          valCell.append(el('div', { class: 'row' }, input, btn, msg));
+        }
+        tb.append(el('tr', null,
+          el('td', null, el('span', { class: 'attr-name', text: a.name }), el('div', { class: 'muted', text: a.type + (a.description ? ' · ' + a.description : '') })),
+          valCell));
+      }
+      box.append(el('table', null, el('thead', null, el('tr', null, el('th', { text: 'Name' }), el('th', { text: 'Value' }))), tb));
+    }
+    if (d.operations.length) {
+      box.append(el('h3', { text: 'Operations' }));
+      for (const o of d.operations) box.append(opRow(d.name, o, writable));
+    }
+  }
+
+  function opRow(mbean, o, writable) {
+    const inputs = o.params.map((p) => el('input', { placeholder: p.name + ' (' + p.type + ')', 'aria-label': p.name }));
+    const out = el('pre', { hidden: true });
+    const btn = el('button', { type: 'button', text: 'Invoke', disabled: !(writable && o.invocable),
+      title: !writable ? 'start the server with --allow-write' : !o.invocable ? 'parameter types not supported' : '' });
+    btn.addEventListener('click', async () => {
+      out.hidden = false;
+      try {
+        const r = await api(vmPath('invoke'), { method: 'POST',
+          body: { name: mbean, operation: o.name, signature: o.params.map((p) => p.type), params: inputs.map((i) => i.value) } });
+        out.textContent = fmtValue(r.result);
+      } catch (e) { out.textContent = 'Error: ' + e.message; }
+    });
+    return el('div', { class: 'stack' },
+      el('div', { class: 'row' }, el('strong', { text: o.name }),
+        el('span', { class: 'muted', text: '→ ' + o.returnType + ' · ' + o.impact + (o.description ? ' · ' + o.description : '') }),
+        ...inputs, btn),
+      out);
+  }
+
+  function renderValue(v) {
+    if (v !== null && typeof v === 'object') {
+      const n = Array.isArray(v) ? v.length : Object.keys(v).length;
+      const det = el('details', null, el('summary', { class: 'muted', text: (Array.isArray(v) ? 'array' : 'object') + ' · ' + n + ' entries' }));
+      det.append(el('pre', { text: JSON.stringify(v, null, 2) }));
+      if (n <= 6) det.open = true;
+      return det;
+    }
+    return el('span', { text: v === null ? 'null' : String(v), class: typeof v === 'number' ? 'num-val' : '' });
+  }
+
+  function fmtValue(v) {
+    if (v == null) return 'null';
+    if (typeof v === 'object') return JSON.stringify(v, null, 2);
+    return String(v);
+  }
+
+  // ---- VM list / connect -----------------------------------------------
+
+  async function loadVms(keep) {
+    const vms = await api('vms');
+    const sel = $('vm');
+    clear(sel);
+    sel.append(el('option', { value: '', text: vms.length ? 'Select a JVM…' : 'No JVMs found' }));
+    for (const v of vms) sel.append(el('option', { value: v.id, text: v.name + ' (' + v.detail + ')' }));
+    if (keep && vms.some((v) => v.id === keep)) sel.value = keep;
+    return vms;
+  }
+
+  function selectVm(id) {
+    state.vm = id || null;
+    state.thread = null;
+    mbeanData = null;
+    state.mbean = null;
+    clear($('mbeanDetail'));
+    $('mbeanDetail').append(el('p', { class: 'muted', text: 'Select an MBean.' }));
+    banner('');
+    if (!id) { stopStream(); $('status').textContent = ''; return; }
+    location.hash = id;
+    startStream();
+    loadTab();
+  }
+
+  async function init() {
+    state.info = await api('info');
+    $('who').textContent = state.info.auth === 'none' ? '' : state.info.user;
+    $('signout').hidden = !state.info.canSignOut;
+    $('connectBtn').hidden = !state.info.allowConnect;
+    $('gcBtn').hidden = !state.info.allowWrite;
+    const vms = await loadVms();
+    const want = decodeURIComponent(location.hash.slice(1));
+    if (want && vms.some((v) => v.id === want)) { $('vm').value = want; selectVm(want); }
+    else if (vms.some((v) => v.id === 'self')) { $('vm').value = 'self'; selectVm('self'); }
+  }
+
+  $('vm').addEventListener('change', (e) => selectVm(e.target.value));
+  $('refresh').addEventListener('click', () => loadVms(state.vm).catch((e) => banner(e.message)));
+  $('tabs').addEventListener('click', (e) => { if (e.target.dataset && e.target.dataset.tab) showTab(e.target.dataset.tab); });
+  $('threadRefresh').addEventListener('click', loadTab);
+  $('threadFilter').addEventListener('input', renderThreads);
+  $('threadTable').tHead.addEventListener('click', (e) => {
+    const k = e.target.dataset && e.target.dataset.sort;
+    if (!k) return;
+    state.sort = { key: k, dir: state.sort.key === k ? -state.sort.dir : 1 };
+    renderThreads();
+  });
+  $('mbeanFilter').addEventListener('input', () => mbeanData && renderTree());
+  $('mbeanExpand').addEventListener('click', () => setAllGroups(true));
+  $('mbeanCollapse').addEventListener('click', () => setAllGroups(false));
+  $('gcBtn').addEventListener('click', async () => {
+    try { await api(vmPath('gc'), { method: 'POST', body: {} }); $('gcInfo').textContent = 'GC requested'; setTimeout(loadMemory, 500); }
+    catch (e) { banner(e.message); }
+  });
+  $('connectBtn').addEventListener('click', () => { $('connectErr').textContent = ''; $('connectDlg').showModal(); });
+  $('connectCancel').addEventListener('click', () => $('connectDlg').close());
+  $('connectForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = new FormData($('connectForm'));
+    $('connectErr').textContent = 'Connecting…';
+    try {
+      const r = await api('vms/connect', { method: 'POST', body: { url: f.get('url'), name: f.get('name'), user: f.get('user'), password: f.get('password') } });
+      $('connectDlg').close();
+      $('connectForm').reset();
+      await loadVms(r.id);
+      $('vm').value = r.id;
+      selectVm(r.id);
+    } catch (err) { $('connectErr').textContent = err.message; }
+  });
+  attachTooltips();
+  window.addEventListener('resize', () => state.tab === 'overview' && redraw());
+  setInterval(() => { if (state.tab === 'threads' && state.vm && !document.hidden) loadThreads().catch(() => {}); }, 5000);
+
+  init().catch((e) => banner(e.message));
+})();

@@ -1,0 +1,28 @@
+# dependencies and build output
+node_modules/
+vendor/
+dist/
+bin/*
+!bin/jconsole-web
+*.exe
+coverage/
+*.out
+*.test
+
+# editors, OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# local secrets and keys: never commit these
+.env
+.env.*
+*.pem
+*.key
+
+# build output
+target/
+*.class
+.idea/
+*.iml
