@@ -33,3 +33,13 @@ java -jar target/jconsole-web-*.jar
 ## Upgrading
 
 Replace the jar (or pull the new image tag) and restart. Users files and options are read at startup; there is no database.
+
+## JVM flags in Docker
+
+Set `JCONSOLE_WEB_JAVA_OPTS` (space separated, no globbing). It replaces the default
+`-XX:MaxRAMPercentage=50 -XX:+ExitOnOutOfMemoryError`:
+
+```sh
+docker run --rm -p 8080:8080 -e JCONSOLE_WEB_TOKEN=change-me-please \
+  -e JCONSOLE_WEB_JAVA_OPTS='-Xmx512m -XX:+UseSerialGC' hbenali/jconsoleweb
+```

@@ -25,4 +25,7 @@ USER 10001:10001
 EXPOSE 8080
 # Inside a container the only local JVM is this one, so list remote targets with --target
 # or pass --allow-connect. The access token is printed to the log unless JCONSOLE_WEB_TOKEN is set.
-ENTRYPOINT ["java", "-XX:MaxRAMPercentage=50", "-jar", "/app/jconsole-web.jar", "--host", "0.0.0.0", "--no-local"]
+# JVM flags come from JCONSOLE_WEB_JAVA_OPTS (heap, GC, -D properties...). Split on spaces, no globbing.
+# JAVA_TOOL_OPTIONS also works (read by the JVM itself) but prints a "Picked up" line at start.
+ENV JCONSOLE_WEB_JAVA_OPTS="-XX:MaxRAMPercentage=50 -XX:+ExitOnOutOfMemoryError"
+ENTRYPOINT ["/bin/sh", "-c", "set -f; exec java $JCONSOLE_WEB_JAVA_OPTS -jar /app/jconsole-web.jar --host 0.0.0.0 --no-local \"$@\"", "jconsole-web"]

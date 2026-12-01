@@ -11,6 +11,7 @@
 - **MBeans**: grouped tree (domain > type > ...) with filter, attributes (nested values folded), set attributes and invoke operations (opt-in).
 - **VM summary**: VM, OS, JVM arguments, class path, system properties.
 - Local JVMs of the same user (Attach API), remote JMX over RMI, or the JVM running jconsole-web itself.
+- Light, dark or system theme (switch in the header, remembered per browser), keyboard accessible (WCAG 2.1 AA / RGAA oriented), responsive down to phones.
 - Sign-in: shared token, none, HTTP Basic, form, reverse-proxy header, OpenID Connect, LDAP.
 
 ## Quick start
@@ -88,6 +89,17 @@ keeps them out of the environment, `docker inspect` and the process list:
 | Access token | `JCONSOLE_WEB_TOKEN` | `JCONSOLE_WEB_TOKEN_FILE` (`--token-file`) |
 | Password for `--target` JVMs | `JCONSOLE_WEB_JMX_PASSWORD` | `JCONSOLE_WEB_JMX_PASSWORD_FILE` (`--jmx-password-file`) |
 | OIDC client secret | `JCONSOLE_WEB_OIDC_CLIENT_SECRET` | `JCONSOLE_WEB_OIDC_CLIENT_SECRET_FILE` (`--oidc-client-secret-file`) |
+
+JVM flags (Docker image only): `JCONSOLE_WEB_JAVA_OPTS` is split on spaces and passed to `java` before `-jar`. The default is
+`-XX:MaxRAMPercentage=50 -XX:+ExitOnOutOfMemoryError`; setting it replaces that default, so repeat what you still want:
+
+```sh
+docker run --rm -p 8080:8080 -e JCONSOLE_WEB_TOKEN=change-me-please \
+  -e JCONSOLE_WEB_JAVA_OPTS='-Xmx512m -XX:+UseSerialGC -Duser.timezone=UTC' hbenali/jconsoleweb
+```
+
+Outside Docker pass the flags to `java` yourself (`java -Xmx512m -jar jconsole-web.jar`); `JAVA_TOOL_OPTIONS` also works
+everywhere, but the JVM prints a "Picked up" line for it. Arguments after the image name still reach jconsole-web itself.
 
 A secret file must be a regular file of at most 4 KiB; the trailing newline is removed. Setting both a secret and its
 file is an error rather than a guess. There is deliberately no command-line option for the JMX or OIDC secrets.
