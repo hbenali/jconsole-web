@@ -16,6 +16,8 @@
 - Local JVMs of the same user (Attach API), remote JMX over RMI, or the JVM running jconsole-web itself.
 - Light, dark or system theme (switch in the header, remembered per browser), keyboard accessible (WCAG 2.1 AA / RGAA oriented), responsive down to phones.
 - Sign-in: shared token, none, HTTP Basic, form, reverse-proxy header, OpenID Connect, LDAP.
+- **Prometheus metrics** (opt-in): `GET /metrics` for this JVM and every `--target` (memory, pools, threads, deadlocks,
+  classes, GC, CPU, uptime), with its own bearer token.
 
 ## Quick start
 
@@ -80,6 +82,7 @@ Local JVMs need nothing: jconsole-web attaches and starts the management agent i
 | `--public-url URL` | external URL (needed for `oidc`; `https` makes cookies `Secure`) |
 | `--base-path PATH` | serve under a URL prefix such as `/jconsole` (default `/`); for a proxy that does not strip the prefix. With `oidc`, `--public-url` must end with it (checked at start) |
 | `--tls-cert FILE` / `--tls-key FILE` | serve https itself: PEM certificate chain (server certificate first) and its unencrypted PKCS#8 key; both or neither, see [TLS](#tls) |
+| `--metrics-token-file F` | turn on `GET /metrics` (Prometheus) with the bearer token in that file, or env `JCONSOLE_WEB_METRICS_TOKEN`; see [Prometheus metrics](#prometheus-metrics) |
 
 ### Environment variables and secrets
 
@@ -96,6 +99,7 @@ keeps them out of the environment, `docker inspect` and the process list:
 | Access token | `JCONSOLE_WEB_TOKEN` | `JCONSOLE_WEB_TOKEN_FILE` (`--token-file`) |
 | Password for `--target` JVMs | `JCONSOLE_WEB_JMX_PASSWORD` | `JCONSOLE_WEB_JMX_PASSWORD_FILE` (`--jmx-password-file`) |
 | OIDC client secret | `JCONSOLE_WEB_OIDC_CLIENT_SECRET` | `JCONSOLE_WEB_OIDC_CLIENT_SECRET_FILE` (`--oidc-client-secret-file`) |
+| `/metrics` bearer token | `JCONSOLE_WEB_METRICS_TOKEN` | `JCONSOLE_WEB_METRICS_TOKEN_FILE` (`--metrics-token-file`) |
 
 JVM flags (Docker image only): `JCONSOLE_WEB_JAVA_OPTS` is split on spaces and passed to `java` before `-jar`. The default is
 `-XX:MaxRAMPercentage=50 -XX:+ExitOnOutOfMemoryError`; setting it replaces that default, so repeat what you still want:
@@ -109,7 +113,7 @@ Outside Docker pass the flags to `java` yourself (`java -Xmx512m -jar jconsole-w
 everywhere, but the JVM prints a "Picked up" line for it. Arguments after the image name still reach jconsole-web itself.
 
 A secret file must be a regular file of at most 4 KiB; the trailing newline is removed. Setting both a secret and its
-file is an error rather than a guess. There is deliberately no command-line option for the JMX or OIDC secrets.
+file is an error rather than a guess. There is deliberately no command-line option for the JMX, OIDC or metrics secrets.
 
 ## Authentication
 
@@ -189,12 +193,58 @@ location / {
 }
 ```
 
+## Prometheus metrics
+
+Off by default. Give a token (at least 8 characters, different from `--token`) and `GET /metrics` (under
+`--base-path` if set) serves the Prometheus text format 0.0.4 for this JVM (`target="self"`, unless `--no-self`) and
+every `--target` JVM (`target="NAME"`; a name used twice gets ` (tN)` added). JVMs added in the browser and local
+JVMs found by attach are not included.
+
+```sh
+openssl rand -hex 24 > /etc/jconsole-web/metrics-token
+java -jar jconsole-web.jar --metrics-token-file /etc/jconsole-web/metrics-token --target app=service:jmx:rmi:///jndi/rmi://app:9010/jmxrmi
+```
+
+```yaml
+scrape_configs:
+  - job_name: jconsole-web
+    scrape_interval: 15s
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/jconsole-web-metrics-token
+    static_configs:
+      - targets: ["jconsole.example.org:8080"]   # must be an accepted Host (loopback, --allowed-host, --public-url)
+```
+
+| Series | Type | Labels |
+| --- | --- | --- |
+| `jvm_up` | gauge | `target`; 0 when the JVM could not be read in time (then it has no other series) |
+| `jvm_memory_used_bytes`, `jvm_memory_committed_bytes`, `jvm_memory_max_bytes` | gauge | `target`, `area` = `heap` / `nonheap`; max is left out when undefined |
+| `jvm_memory_pool_used_bytes` | gauge | `target`, `pool` |
+| `jvm_threads_current`, `jvm_threads_daemon`, `jvm_threads_peak`, `jvm_threads_deadlocked` | gauge | `target` |
+| `jvm_classes_loaded` (gauge), `jvm_classes_unloaded_total` (counter) | | `target` |
+| `jvm_gc_collection_seconds_count`, `_sum` | summary (no quantiles) | `target`, `gc` |
+| `process_cpu_usage` | gauge, 0-1 | `target`; left out when the JVM does not know |
+| `jvm_uptime_seconds` | gauge | `target` |
+| `jcw_scrape_duration_seconds` | gauge | `target` |
+
+Only `Authorization: Bearer <metrics token>` opens it, in every `--auth` mode: no session cookie, no Basic
+credentials, not the UI token. Wrong tokens are audited and rate limited per client address like failed sign-ins
+(shared with them: a scraper with a wrong token can lock its address out of the sign-in for a minute). Successful
+scrapes are not logged. The output is cached for 5 s and one collection runs at a time; each JVM gets 8 s (below
+Prometheus' default `scrape_timeout` of 10 s), a JVM that does not answer is `jvm_up 0` and is not called again until
+its stuck call returns. At most 64 memory pools and
+64 collectors per JVM, label values cut at 128 characters, 10,000 series and 4 MiB per scrape (a JVM that would go
+past that is reported down). `jvm_threads_deadlocked` uses `findDeadlockedThreads`, an operation: a read-only JMX
+role on the target refuses it, and the series is left out.
+
 ## Security notes
 
 JMX can run arbitrary code in the target JVM (for example through `DiagnosticCommand` or MLet), so treat write access
 like shell access. Defaults are deliberately tight: loopback only, authentication always on, no writes, no arbitrary
 JMX URLs. Use TLS when it leaves your machine (`--tls-cert`/`--tls-key` or a reverse proxy), and see [SECURITY.md](SECURITY.md).
 
+- **`/metrics`** has its own bearer token and no other way in, see [Prometheus metrics](#prometheus-metrics).
 - **Audit log**: sign-ins, failed sign-ins, writes (GC, attribute set, operation invoke, connect) and refused writes
   are logged on standard error as `audit event=... user=... ip=...`. Written values are never logged, and client-supplied
   text is reduced to printable ASCII so it cannot forge log lines.

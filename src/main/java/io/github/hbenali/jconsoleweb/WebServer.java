@@ -48,6 +48,8 @@ final class WebServer {
     private final AtomicInteger streams = new AtomicInteger();
     /** Which writes --allow-write permits (--allow-operation / --allow-attribute). */
     private final WritePolicy policy;
+    /** GET /metrics; null when no metrics token is configured (the path is then unknown, 404). */
+    private final Prometheus prometheus;
     /** Flight recording downloads at a time: each holds a worker and reads the JVM for as long as it takes. */
     private final java.util.concurrent.Semaphore jfrDownloads = new java.util.concurrent.Semaphore(2);
     /** Open live streams per user (or per client address where all share one identity), see {@link #streamOwner}. */
@@ -70,6 +72,7 @@ final class WebServer {
         this.targets = targets;
         this.auth = new Auth(cfg);
         this.policy = WritePolicy.of(cfg.allowOperations, cfg.allowAttributes);
+        this.prometheus = cfg.metricsToken == null ? null : new Prometheus(cfg, targets);
         boolean loopback = Config.isLoopback(cfg.host);
         // DNS-rebinding guard: only when we are loopback-only or the operator listed names.
         this.enforceHost = loopback || !cfg.allowedHosts.isEmpty();
@@ -238,6 +241,10 @@ final class WebServer {
         }
         if (auth.oidc != null && read && path.equals("/oidc/callback")) {
             oidcCallback(ex);
+            return;
+        }
+        if (path.equals("/metrics") && prometheus != null) {
+            metrics(ex, read);
             return;
         }
         if (path.startsWith("/api/")) {
@@ -563,6 +570,37 @@ final class WebServer {
             Audit.event("login-failed", "-", client(ex), "mode=oidc reason=" + e.getMessage());
             text(ex, 403, e.getMessage());
         }
+    }
+
+    // ---- Prometheus ---------------------------------------------------------
+
+    /**
+     * GET /metrics: Prometheus text format for this JVM and the --target JVMs. Only the metrics bearer token opens it
+     * (never a session cookie or Basic credentials, so a page in a signed-in browser cannot read it). Successful
+     * scrapes are not audited (one every few seconds); wrong tokens are, and count like failed sign-ins.
+     */
+    private void metrics(HttpExchange ex, boolean read) throws IOException {
+        if (!read) {
+            ex.getResponseHeaders().set("Allow", "GET, HEAD");
+            text(ex, 405, "method not allowed");
+            return;
+        }
+        boolean ok;
+        try {
+            ok = auth.metricsBearerOk(ex.getRequestHeaders().getFirst("Authorization"), client(ex));
+        } catch (AuthException e) {
+            if (e.status == 429) {
+                ex.getResponseHeaders().set("Retry-After", "60");
+            }
+            text(ex, e.status, e.getMessage());
+            return;
+        }
+        if (!ok) {
+            ex.getResponseHeaders().set("WWW-Authenticate", "Bearer realm=\"jconsole-web metrics\"");
+            text(ex, 401, "metrics token required");
+            return;
+        }
+        send(ex, 200, Prometheus.CONTENT_TYPE, prometheus.scrape());
     }
 
     // ---- API --------------------------------------------------------------

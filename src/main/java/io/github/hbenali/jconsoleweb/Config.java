@@ -68,6 +68,9 @@ final class Config {
     String tlsKey;
     /** The loaded certificate and key, set by {@link #validate()} when --tls-cert/--tls-key are given. */
     Tls tls;
+    /** Bearer token for /metrics; null = the endpoint is off. */
+    String metricsToken;
+    String metricsTokenFile;
 
     static final String USAGE = """
             Usage: jconsole-web [options]
@@ -137,6 +140,11 @@ final class Config {
                                        an explicit admin/viewer role in --users-file wins)
                   --token TOKEN / --token-file FILE   for --auth token
 
+            Prometheus metrics: GET /metrics (under --base-path), off unless a metrics token is set
+                  --metrics-token-file F  bearer token Prometheus sends (or env JCONSOLE_WEB_METRICS_TOKEN;
+                                       at least 8 characters, not the --token). Only that token opens /metrics,
+                                       in every --auth mode; covers this JVM and the --target JVMs
+
               -h, --help               show this help
               -v, --version            show the version
 
@@ -151,7 +159,7 @@ final class Config {
     private static final List<String> ENV_FLAGS = List.of("no-local", "no-self", "allow-connect", "allow-write",
             "oidc-allow-any", "insecure-allow-anonymous", "no-serial-filter");
     private static final List<String> ENV_VALUES = List.of("host", "port", "interval", "token", "token-file", "jmx-user",
-            "jmx-password-file", "public-url", "base-path", "auth", "users-file", "ldap-url", "ldap-dn-template", "auth-header",
+            "jmx-password-file", "metrics-token-file", "public-url", "base-path", "auth", "users-file", "ldap-url", "ldap-dn-template", "auth-header",
             "oidc-issuer", "oidc-client-id", "oidc-client-secret-file", "oidc-scopes", "oidc-user-claim", "oidc-group-claim",
             "tls-cert", "tls-key");
     private static final List<String> ENV_LISTS = List.of("allowed-host", "allowed-origin", "target", "trusted-proxy",
@@ -285,6 +293,7 @@ final class Config {
                         case "--jmx-user" -> c.jmxUser = val;
                         case "--jmx-password-file" -> c.jmxPasswordFile = val;
                         case "--oidc-client-secret-file" -> c.oidcClientSecretFile = val;
+                        case "--metrics-token-file" -> c.metricsTokenFile = val;
                         case "--connect-allow-host" -> c.connectAllowHosts.add(val.toLowerCase(Locale.ROOT));
                         case "--allowed-host" -> c.allowedHosts.add(val.toLowerCase(Locale.ROOT));
                         case "--allowed-origin" -> c.allowedOrigins.add(val.replaceAll("/+$", "").toLowerCase(Locale.ROOT));
@@ -347,6 +356,15 @@ final class Config {
         if (c.token != null && c.token.length() < 8) {
             throw new IllegalArgumentException("the token must be at least 8 characters");
         }
+        String metrics = env.get("JCONSOLE_WEB_METRICS_TOKEN");
+        if (c.metricsTokenFile != null && metrics != null && !metrics.isEmpty()) {
+            throw new IllegalArgumentException("set either JCONSOLE_WEB_METRICS_TOKEN or the metrics token file, not both");
+        }
+        c.metricsToken = c.metricsTokenFile != null ? readSecretFile("metrics token file", c.metricsTokenFile).strip()
+                : metrics == null || metrics.isBlank() ? null : metrics.strip();
+        if (c.metricsToken != null && c.metricsToken.length() < 8) {
+            throw new IllegalArgumentException("the metrics token must be at least 8 characters");
+        }
         return c;
     }
 
@@ -397,6 +415,10 @@ final class Config {
         }
         if (tlsCert != null) {
             tls = Tls.load(Path.of(tlsCert), Path.of(tlsKey), java.time.Instant.now());
+        }
+        if (metricsToken != null && metricsToken.equals(token)) {
+            // a leaked scrape config would otherwise open the console, and the console token would read /metrics
+            throw new IllegalArgumentException("the metrics token must differ from the access token");
         }
         for (String p : trustedProxies) {
             // every mode: a trusted proxy's X-Forwarded-For picks the throttle key, in header mode also the user

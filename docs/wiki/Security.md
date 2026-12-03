@@ -94,16 +94,37 @@ at most a day, with the JVM's predefined `default` or `profile` settings only.
 
 The printed link is `http://host:port/#token=...`. The token is in the URL fragment, which is never sent to the server or a proxy, and the page removes it from the address bar before it signs in. `/?token=...` is not accepted.
 
+### Prometheus metrics
+
+`/metrics` is off unless `--metrics-token-file` or `JCONSOLE_WEB_METRICS_TOKEN` is set (there is no option carrying the
+token itself: the command line is visible to every local user). While off, the path answers like any unknown one.
+When on:
+
+- only `Authorization: Bearer <metrics token>` opens it, compared in constant time, whatever `--auth` is. A session
+  cookie, Basic credentials or the UI token are refused, so a page open in a signed-in browser can neither read it nor
+  be used against it, and the metrics token opens nothing else. The two tokens must differ (checked at start);
+- a wrong token is audited (`event=login-failed mode=metrics`) and counts against the client address in the same
+  limiter as sign-ins (10 a minute, then 429). A missing token is a plain 401 and is not counted. Successful scrapes are
+  not logged;
+- the Host check applies as for every page: on a loopback bind or with `--allowed-host`, Prometheus must use a listed
+  host name in its target;
+- it covers this JVM and the `--target` JVMs only, never browser-added or local attach JVMs; names and values of pools
+  and collectors come from those JVMs and are capped (64 each, 128 characters, escaped) along with the whole output
+  (10,000 series, 4 MiB); a JVM gets 8 s per scrape, and one that hangs is disconnected, shown as `jvm_up 0` and not
+  called again while its call is stuck. Results are cached for 5 s and only one collection runs at a time.
+
+Metrics reveal heap sizes, thread counts and target names; treat the token like any other monitoring credential.
+
 ## Docker and Kubernetes secrets
 
 Prefer files over environment variables for secrets: `JCONSOLE_WEB_TOKEN_FILE`, `JCONSOLE_WEB_JMX_PASSWORD_FILE`,
-`JCONSOLE_WEB_OIDC_CLIENT_SECRET_FILE` (mount the secret at `/run/secrets/...`, or a Kubernetes secret volume). The value
+`JCONSOLE_WEB_OIDC_CLIENT_SECRET_FILE`, `JCONSOLE_WEB_METRICS_TOKEN_FILE` (mount the secret at `/run/secrets/...`, or a Kubernetes secret volume). The value
 then appears in neither `docker inspect`, `/proc/*/environ` nor the process list. Every other option is a
 `JCONSOLE_WEB_*` variable too, so a container needs no command line.
 
 ## Audit log
 
-Standard error carries one line per sign-in, failed sign-in, write and refused write
+Standard error carries one line per sign-in, failed sign-in (including a wrong `/metrics` token), write and refused write
 (`... audit event=write user=alice ip=203.0.113.7 vm=app action=invoke mbean=... operation=gc`). Ship it with your
 container logs. Written values are never logged.
 

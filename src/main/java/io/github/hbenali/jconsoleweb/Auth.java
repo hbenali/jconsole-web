@@ -48,6 +48,8 @@ final class Auth {
     Ldap ldap; // replaceable in tests
     final Oidc oidc; // null unless --auth oidc
     private final byte[] tokenDigest;
+    /** Digest of the /metrics bearer token; null when the endpoint is off. */
+    private final byte[] metricsDigest;
     private final List<Cidr> proxies = new ArrayList<>();
     private final Map<String, Session> sessions = new ConcurrentHashMap<>();
     private final java.util.Set<String> adminCanonical = new java.util.HashSet<>();
@@ -58,6 +60,7 @@ final class Auth {
         this.cfg = cfg;
         this.mode = cfg.auth;
         this.tokenDigest = cfg.token == null ? null : sha256(cfg.token);
+        this.metricsDigest = cfg.metricsToken == null ? null : sha256(cfg.metricsToken);
         this.users = new UserStore(cfg.usersFile);
         this.ldap = new Ldap(cfg.ldapUrl, cfg.ldapDnTemplate);
         for (String a : cfg.adminUsers) {
@@ -195,6 +198,26 @@ final class Auth {
         }
         throttle.fail(ipKey(client));
         Audit.event("login-failed", "-", client, "mode=token-bearer");
+        return false;
+    }
+
+    /**
+     * GET /metrics: only {@code Authorization: Bearer <metrics token>}, in every mode (no session, no Basic, no UI
+     * token). A wrong token counts against the client address like a failed sign-in and is audited; a request without
+     * a bearer token is refused without counting (a scraper missing its configuration is not guessing).
+     */
+    boolean metricsBearerOk(String authorization, String client) throws AuthException {
+        if (throttle.blocked(ipKey(client))) {
+            throw new AuthException(429, "too many failed attempts, wait a minute");
+        }
+        if (metricsDigest == null || authorization == null || !authorization.regionMatches(true, 0, "Bearer ", 0, 7)) {
+            return false;
+        }
+        if (MessageDigest.isEqual(sha256(authorization.substring(7).strip()), metricsDigest)) {
+            return true;
+        }
+        throttle.fail(ipKey(client));
+        Audit.event("login-failed", "-", client, "mode=metrics");
         return false;
     }
 
