@@ -206,7 +206,7 @@ class JfrHostileTest {
     void stop() throws Exception {
         mode = Mode.REAL;
         release.countDown();
-        Jfr.callTimeoutMs = Jfr.CALL_TIMEOUT_MS;
+        JmxCalls.callTimeoutMs = JmxCalls.CALL_TIMEOUT_MS;
         Jfr.maxCalls = Jfr.MAX_CALLS;
         if (server != null) {
             auth = "Bearer " + TOKEN;
@@ -369,7 +369,7 @@ class JfrHostileTest {
     void aJvmThatStopsAnsweringDoesNotKeepTheDownloadSlots() throws Exception {
         start();
         long id = record();
-        Jfr.callTimeoutMs = 2_000;
+        JmxCalls.callTimeoutMs = 2_000;
         mode = Mode.HANG;
         List<CompletableFuture<HttpResponse<InputStream>>> hung = new ArrayList<>();
         for (int i = 0; i < 2; i++) {
@@ -392,8 +392,8 @@ class JfrHostileTest {
     void stuckCallsCannotPileUpThreadsWithoutLimit() throws Exception {
         start();
         long id = record();
-        Jfr.callTimeoutMs = 1_000;
-        Jfr.setMaxStuckCalls(1);
+        JmxCalls.callTimeoutMs = 1_000;
+        JmxCalls.setMaxStuckCalls(1);
         try {
             mode = Mode.HANG;
             HttpResponse<InputStream> first = download(id); // its call stays stuck in the pool's only thread
@@ -402,7 +402,7 @@ class JfrHostileTest {
             assertEquals(503, second.statusCode(), "no thread left for another call to a stuck JVM");
             second.body().close();
         } finally {
-            Jfr.setMaxStuckCalls(Jfr.MAX_STUCK_CALLS);
+            JmxCalls.setMaxStuckCalls(JmxCalls.MAX_STUCK_CALLS);
         }
     }
 
@@ -430,7 +430,7 @@ class JfrHostileTest {
         start();
         record();
         release = new CountDownLatch(1); // the dying call never answers
-        Jfr.callTimeoutMs = 2_000;
+        JmxCalls.callTimeoutMs = 2_000;
         mode = Mode.DIE_IN_LIST;
         HttpResponse<String> r = http.send(HttpRequest.newBuilder(URI.create(base + "/api/vms/t0/jfr")).header("Authorization", auth)
                 .timeout(Duration.ofSeconds(30)).build(), BodyHandlers.ofString());
@@ -443,7 +443,7 @@ class JfrHostileTest {
         start();
         long id = record();
         release = new CountDownLatch(1);
-        Jfr.callTimeoutMs = 2_000;
+        JmxCalls.callTimeoutMs = 2_000;
         mode = Mode.DIE_IN_CLONE;
         HttpResponse<InputStream> r = download(id);
         assertEquals(502, r.statusCode());
@@ -456,10 +456,10 @@ class JfrHostileTest {
     void aLostConnectionWrappedByAProxyIsStillAnIoFailure() {
         IOException io = new IOException("connection reset");
         // FlightRecorderMXBean.getRecordings() and others declare no IOException: the proxy wraps it
-        assertEquals(io, Jfr.ioCause(new java.lang.reflect.UndeclaredThrowableException(io)));
-        assertEquals(io, Jfr.ioCause(io));
-        assertEquals(null, Jfr.ioCause(new java.lang.reflect.UndeclaredThrowableException(new Exception("other"))));
-        assertEquals(null, Jfr.ioCause(new IllegalStateException()));
+        assertEquals(io, JmxCalls.ioCause(new java.lang.reflect.UndeclaredThrowableException(io)));
+        assertEquals(io, JmxCalls.ioCause(io));
+        assertEquals(null, JmxCalls.ioCause(new java.lang.reflect.UndeclaredThrowableException(new Exception("other"))));
+        assertEquals(null, JmxCalls.ioCause(new IllegalStateException()));
     }
 
     @Test

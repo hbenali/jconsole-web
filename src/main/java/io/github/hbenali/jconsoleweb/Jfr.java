@@ -152,20 +152,8 @@ final class Jfr {
     private static final long DOWNLOAD_DEADLINE_MS = 15 * 60_000;
     /** readStream calls per download: far more than a real recording needs (blocks are up to 512 KiB). */
     static final int MAX_CALLS = 200_000;
-    /** How long one call to the recorder may take during a download (RMI calls have no timeout of their own). */
-    static final long CALL_TIMEOUT_MS = 60_000;
-    /** The limits above; tests lower them. */
+    /** The limit above; tests lower it. */
     static volatile int maxCalls = MAX_CALLS;
-    static volatile long callTimeoutMs = CALL_TIMEOUT_MS;
-    /**
-     * Threads for recorder calls. A call that timed out keeps its thread until the RMI layer gives up (a socket read
-     * cannot be interrupted), so the pool is bounded: past this many running calls, new ones are refused (503).
-     */
-    static final int MAX_STUCK_CALLS = 32;
-
-    static void setMaxStuckCalls(int n) { // tests
-        CALLS.setMaximumPoolSize(n);
-    }
 
     /**
      * One recording download. {@link #open} checks the recording, copies it when it is running (the recording keeps
@@ -194,24 +182,24 @@ final class Jfr {
         }
 
         /** A recorder call within the per-call limit and what is left of the download's deadline. */
-        private <T> T call(IoCall<T> c) throws IOException {
+        private <T> T call(JmxCalls.IoCall<T> c) throws IOException {
             long left = deadline - System.currentTimeMillis();
             if (left <= 0) {
                 throw new IOException("the recording takes too long to read");
             }
             // a call cut short by the download's deadline says nothing about the JVM: do not drop the connection then
-            Runnable ifStuck = left >= callTimeoutMs ? onStuck : () -> { };
+            Runnable ifStuck = left >= JmxCalls.callTimeoutMs ? onStuck : () -> { };
             try {
-                return bounded(c, Math.min(callTimeoutMs, left), ifStuck);
+                return JmxCalls.bounded(c, Math.min(JmxCalls.callTimeoutMs, left), ifStuck);
             } catch (Targets.TargetException e) {
                 throw new IOException(e.getMessage(), e);
             }
         }
 
         /** Cleanup has its own time budget: it must also run after the download's deadline. */
-        private void cleanup(IoCall<Void> c) {
+        private void cleanup(JmxCalls.IoCall<Void> c) {
             try {
-                bounded(c, callTimeoutMs, onStuck);
+                JmxCalls.bounded(c, JmxCalls.callTimeoutMs, onStuck);
             } catch (IOException | Targets.TargetException | RuntimeException gone) {
                 // already closed, or the connection is gone: nothing left to free from here
             }
@@ -263,8 +251,8 @@ final class Jfr {
 
     /** Starts a download; see {@link Download}. Unknown recording 404, not started or closed 409, too large 413. */
     static Download open(MBeanServerConnection c, long id, Runnable onStuck) throws IOException, Targets.TargetException {
-        FlightRecorderMXBean r = bounded(() -> require(c), onStuck);
-        RecordingInfo ri = bounded(() -> find(r, id), onStuck);
+        FlightRecorderMXBean r = JmxCalls.bounded(() -> require(c), onStuck);
+        RecordingInfo ri = JmxCalls.bounded(() -> find(r, id), onStuck);
         String state = ri.getState();
         if (!"RUNNING".equals(state) && !"STOPPED".equals(state)) {
             throw new Targets.TargetException(409, "the recording has no data yet (" + state + ")", null);
@@ -274,17 +262,17 @@ final class Jfr {
         }
         long source;
         try {
-            source = "RUNNING".equals(state) ? bounded(() -> r.cloneRecording(id, true), onStuck) : id;
+            source = "RUNNING".equals(state) ? JmxCalls.bounded(() -> r.cloneRecording(id, true), onStuck) : id;
         } catch (IOException e) {
             throw new Targets.TargetException(502, "the JVM could not copy the recording: " + Targets.rootMessage(e), e);
         }
         long stream;
         try {
-            stream = bounded(() -> r.openStream(source, Map.of("blockSize", String.valueOf(BLOCK))), onStuck);
+            stream = JmxCalls.bounded(() -> r.openStream(source, Map.of("blockSize", String.valueOf(BLOCK))), onStuck);
         } catch (IOException | RuntimeException e) {
             if (source != id) {
                 try {
-                    bounded(() -> {
+                    JmxCalls.bounded(() -> {
                         closeQuietly(r, source);
                         return null;
                     }, onStuck);
@@ -313,74 +301,5 @@ final class Jfr {
         } catch (IOException | RuntimeException e) {
             // gone already, or the connection is: nothing left to free on our side
         }
-    }
-
-    interface IoCall<T> {
-        T call() throws Exception;
-    }
-
-    private static final java.util.concurrent.ThreadPoolExecutor CALLS = new java.util.concurrent.ThreadPoolExecutor(0,
-            MAX_STUCK_CALLS, 60, java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.SynchronousQueue<>(), run -> {
-                Thread th = new Thread(run, "jfr-call");
-                th.setDaemon(true);
-                return th;
-            });
-
-    /**
-     * Calls the recorder with a time limit. An RMI call has no timeout of its own: a JVM that stopped answering, or a
-     * connection that died during the call, would hold the request (and a download slot) forever. On timeout
-     * {@code onStuck} runs (the caller drops the connection to that JVM) and the call fails as an IOException (502).
-     * Most FlightRecorderMXBean methods do not declare IOException, so a lost connection may also arrive as an
-     * UndeclaredThrowableException; it is turned back into the IOException it is.
-     */
-    static <T> T bounded(IoCall<T> call, long timeoutMs, Runnable onStuck) throws IOException, Targets.TargetException {
-        java.util.concurrent.Future<T> f;
-        try {
-            f = CALLS.submit(call::call);
-        } catch (java.util.concurrent.RejectedExecutionException e) {
-            throw new Targets.TargetException(503, "too many calls to JVMs that stopped answering; try again later", null);
-        }
-        try {
-            return f.get(Math.max(1, timeoutMs), java.util.concurrent.TimeUnit.MILLISECONDS);
-        } catch (java.util.concurrent.TimeoutException e) {
-            f.cancel(true);
-            onStuck.run();
-            throw new IOException("the JVM did not answer within " + Math.max(1, timeoutMs / 1000) + " s");
-        } catch (InterruptedException e) {
-            f.cancel(true);
-            Thread.currentThread().interrupt();
-            throw new IOException("interrupted", e);
-        } catch (java.util.concurrent.ExecutionException e) {
-            Throwable c = e.getCause();
-            IOException io = ioCause(c);
-            if (io != null) {
-                throw io;
-            }
-            if (c instanceof Targets.TargetException te) {
-                throw te;
-            }
-            if (c instanceof RuntimeException re) {
-                throw re;
-            }
-            if (c instanceof Error err) {
-                throw err;
-            }
-            throw new IOException(c);
-        }
-    }
-
-    static <T> T bounded(IoCall<T> call, Runnable onStuck) throws IOException, Targets.TargetException {
-        return bounded(call, callTimeoutMs, onStuck);
-    }
-
-    /** The IOException a failure stands for: itself, or the one an MXBean proxy wrapped; null for anything else. */
-    static IOException ioCause(Throwable t) {
-        if (t instanceof IOException io) {
-            return io;
-        }
-        if (t instanceof java.lang.reflect.UndeclaredThrowableException u && u.getCause() instanceof IOException io) {
-            return io;
-        }
-        return null;
     }
 }

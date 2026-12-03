@@ -681,7 +681,7 @@ final class WebServer {
         } catch (IllegalArgumentException | Json.ParseException | Targets.TargetException | AbortResponse e) {
             throw e; // 400, or the status the check chose (403, 404, 409, 413, 429); an abort drops the connection
         } catch (java.lang.reflect.UndeclaredThrowableException e) {
-            IOException io = Jfr.ioCause(e);
+            IOException io = JmxCalls.ioCause(e);
             if (io != null) { // an MXBean proxy method without "throws IOException"
                 targets.drop(id, c);
                 json(ex, 502, Json.obj("error", "connection to the JVM lost: " + Targets.rootMessage(io)));
@@ -717,7 +717,7 @@ final class WebServer {
         String vm = seg[1];
         Runnable stuck = () -> targets.drop(vm, c); // a JVM that stopped answering: the next request reconnects
         if (get && seg.length == 3) {
-            Map<String, Object> out = new LinkedHashMap<>(Jfr.bounded(() -> Jfr.list(c.mbs), stuck));
+            Map<String, Object> out = new LinkedHashMap<>(JmxCalls.bounded(() -> Jfr.list(c.mbs), stuck));
             // what --allow-operation permits here, so the page shows only the controls that will work
             out.put("allowed", Json.obj("start", policy.mayInvoke(Jfr.NAME, "startRecording"),
                     "stop", policy.mayInvoke(Jfr.NAME, "stopRecording"), "close", policy.mayInvoke(Jfr.NAME, "closeRecording"),
@@ -749,7 +749,7 @@ final class WebServer {
             long maxMb = longIn(b, "maxSizeMb", Jfr.DEFAULT_MAX_MB);
             long rid;
             try {
-                rid = Jfr.bounded(() -> Jfr.start(c.mbs, name, config, duration, maxMb), stuck); // validates first
+                rid = JmxCalls.bounded(() -> Jfr.start(c.mbs, name, config, duration, maxMb), stuck); // validates first
             } catch (IOException e) {
                 // timed out or cut off: the JVM may have started the recording all the same (it shows in the list)
                 audit(ex, who, "write", "vm=" + vm + " action=jfr-start outcome=unknown reason=" + Targets.rootMessage(e));
@@ -765,7 +765,7 @@ final class WebServer {
         }
         long rid = longIn(b, "id", -1);
         audit(ex, who, "write", "vm=" + vm + " action=jfr-" + action + " recording=" + rid);
-        Jfr.bounded(() -> {
+        JmxCalls.bounded(() -> {
             if (action.equals("stop")) {
                 Jfr.stop(c.mbs, rid);
             } else {
