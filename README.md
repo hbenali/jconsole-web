@@ -74,6 +74,7 @@ Local JVMs need nothing: jconsole-web attaches and starts the management agent i
 | `--allow-write` | allow setting attributes, invoking operations and GC (**off by default**) |
 | `--auth MODE` | `token` (default), `none`, `basic`, `form`, `header`, `oidc` |
 | `--public-url URL` | external URL (needed for `oidc`; `https` makes cookies `Secure`) |
+| `--base-path PATH` | serve under a URL prefix such as `/jconsole` (default `/`); for a proxy that does not strip the prefix. With `oidc`, include the prefix in `--public-url` |
 
 ### Environment variables and secrets
 

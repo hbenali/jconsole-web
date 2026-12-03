@@ -71,8 +71,10 @@ final class WebServer {
             secure = "https".equals(u.getScheme());
         }
         this.secureCookies = secure;
-        this.sessionCookieName = (secure ? "__Host-" : "") + SESSION_NAME;
-        this.oidcCookieName = (secure ? "__Host-" : "") + OIDC_NAME;
+        // __Host- needs Path=/; under a prefix the cookies are __Secure- and scoped to the prefix instead
+        String cp = secure ? (cfg.basePath.isEmpty() ? "__Host-" : "__Secure-") : "";
+        this.sessionCookieName = cp + SESSION_NAME;
+        this.oidcCookieName = cp + OIDC_NAME;
         if (loopback) {
             allowedHosts.addAll(List.of("localhost", "127.0.0.1", "[::1]"));
         }
@@ -142,6 +144,18 @@ final class WebServer {
         URI uri = ex.getRequestURI();
         String path = uri.getRawPath();
         boolean read = method.equals("GET") || method.equals("HEAD");
+        String base = cfg.basePath;
+        if (!base.isEmpty()) {
+            if (path.equals(base)) {
+                redirect(ex, 302, base + "/" + (uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery()));
+                return;
+            }
+            if (!path.startsWith(base + "/")) {
+                text(ex, 404, "not found");
+                return;
+            }
+            path = path.substring(base.length());
+        }
 
         if (path.equals("/login") && method.equals("POST")) {
             login(ex);
@@ -154,7 +168,7 @@ final class WebServer {
             }
             auth.endSession(sessionCookie(ex, sessionCookieName));
             ex.getResponseHeaders().add("Set-Cookie", cookie(sessionCookieName, "", 0, "Strict"));
-            redirect(ex, 303, "/");
+            redirect(ex, 303, cfg.basePath + "/");
             return;
         }
         if (auth.oidc != null && read && path.equals("/oidc/login")) {
@@ -221,7 +235,7 @@ final class WebServer {
                 ex.getResponseHeaders().set("WWW-Authenticate", "Basic realm=\"jconsole-web\", charset=\"UTF-8\"");
                 text(ex, 401, "sign in required");
             }
-            case "oidc" -> redirect(ex, 302, "/oidc/login");
+            case "oidc" -> redirect(ex, 302, cfg.basePath + "/oidc/login");
             default -> loginPage(ex, 200, "");
         }
     }
@@ -329,7 +343,7 @@ final class WebServer {
     }
 
     private String cookie(String name, String value, long maxAge, String sameSite) {
-        return name + "=" + value + "; Path=/; HttpOnly; SameSite=" + sameSite + "; Max-Age=" + maxAge
+        return name + "=" + value + "; Path=" + (cfg.basePath.isEmpty() ? "/" : cfg.basePath) + "; HttpOnly; SameSite=" + sameSite + "; Max-Age=" + maxAge
                 + (secureCookies ? "; Secure" : "");
     }
 
@@ -398,7 +412,7 @@ final class WebServer {
         }
         ex.getResponseHeaders().add("Set-Cookie", cookie(sessionCookieName, auth.newSession(p), Auth.SESSION_MS / 1000, "Strict"));
         if (form) {
-            redirect(ex, 303, "/");
+            redirect(ex, 303, cfg.basePath + "/");
         } else {
             json(ex, 200, Json.obj("ok", true));
         }
@@ -478,8 +492,8 @@ final class WebServer {
             // A page that navigates by itself, instead of a redirect: the session cookie is Strict and
             // a redirect chain that began on the identity provider's site would not carry it.
             send(ex, 200, "text/html; charset=utf-8",
-                    ("<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"0;url=/\">"
-                            + "<title>Signing in</title><a href=\"/\">Continue</a>").getBytes(StandardCharsets.UTF_8));
+                    ("<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"0;url=" + cfg.basePath + "/\">"
+                            + "<title>Signing in</title><a href=\"" + cfg.basePath + "/\">Continue</a>").getBytes(StandardCharsets.UTF_8));
         } catch (Oidc.OidcException e) {
             Audit.event("login-failed", "-", client(ex), "mode=oidc reason=" + e.getMessage());
             text(ex, 403, e.getMessage());

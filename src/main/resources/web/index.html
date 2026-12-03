@@ -6,15 +6,15 @@
 <meta name="description" content="JConsole in your browser: monitor and manage Java JVMs over JMX.">
 <meta name="color-scheme" content="light dark">
 <title>jconsole-web</title>
-<link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/style.css">
-<script src="/theme.js"></script>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script src="theme.js"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <div id="tip" class="tip" hidden></div>
 <header>
-  <strong class="brand"><img src="/favicon.svg" alt="" width="20" height="20"> jconsole-web</strong>
+  <strong class="brand"><img src="favicon.svg" alt="" width="20" height="20"> jconsole-web</strong>
   <span id="dot" class="dot" role="img" aria-label="Connection state: idle" title="connection state"></span>
   <select id="vm" aria-label="JVM"></select>
   <button id="refresh" type="button" title="Refresh the JVM list" aria-label="Refresh the JVM list">&#8635;</button>
@@ -23,7 +23,7 @@
   <span class="spacer"></span>
   <div id="theme"></div>
   <span id="who" class="who"></span>
-  <form id="signout" method="post" action="/logout"><button type="submit" class="ghost">Sign out</button></form>
+  <form id="signout" method="post" action="logout"><button type="submit" class="ghost">Sign out</button></form>
 </header>
 
 <dialog id="connectDlg">
@@ -106,6 +106,6 @@
   </section>
 </main>
 <footer>jconsole-web <span id="ver"></span> &middot; by <a href="https://github.com/hbenali" target="_blank" rel="noopener noreferrer">Houssem Ben Ali</a> &middot; <a href="https://github.com/hbenali/jconsole-web" target="_blank" rel="noopener noreferrer">source</a> &middot; MIT</footer>
-<script src="/app.js"></script>
+<script src="app.js"></script>
 </body>
 </html>

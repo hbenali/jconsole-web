@@ -26,7 +26,7 @@
       o.headers['Content-Type'] = 'application/json';
       o.body = JSON.stringify(o.body);
     }
-    const r = await fetch('/api/' + path, o);
+    const r = await fetch('api/' + path, o);
     if (r.status === 401) { location.reload(); throw new Error('signed out'); }
     const text = await r.text();
     let data = null;
@@ -209,7 +209,7 @@
     redraw();
     if (!state.vm) return;
     $('status').textContent = 'connecting…'; setDot('wait');
-    const es = new EventSource('/api/vms/' + encodeURIComponent(state.vm) + '/stream');
+    const es = new EventSource('api/vms/' + encodeURIComponent(state.vm) + '/stream');
     state.es = es;
     es.onmessage = (ev) => {
       banner('');
@@ -332,7 +332,7 @@
       tr.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showThread(t.id); } });
       tb.append(tr);
     }
-    $('threadDump').href = '/api/' + vmPath('threads/dump');
+    $('threadDump').href = 'api/' + vmPath('threads/dump');
   }
 
   async function showThread(id, quiet) {

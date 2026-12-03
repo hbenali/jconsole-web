@@ -1,6 +1,7 @@
 package io.github.hbenali.jconsoleweb;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.URI;
@@ -77,14 +78,14 @@ class WebServerTest {
         HttpResponse<String> js = get("/theme.js");
         assertEquals(200, js.statusCode());
         assertTrue(js.headers().firstValue("Content-Type").orElse("").startsWith("text/javascript"));
-        assertTrue(get("/").body().contains("/theme.js"), "login page must apply the saved theme");
+        assertTrue(get("/").body().contains("src=\"theme.js\""), "login page must apply the saved theme");
         assertTrue(get("/", AUTH, BEARER).body().contains("id=\"theme\""), "index needs the theme switch");
         assertTrue(get("/", AUTH, BEARER).body().contains("id=\"ver\""), "index needs the version footer");
     }
 
     @Test
     void unauthenticatedIndexIsTheLoginPage() throws Exception {
-        assertTrue(get("/").body().contains("action=\"/login\""));
+        assertTrue(get("/").body().contains("action=\"login\""));
     }
 
     @Test
@@ -93,7 +94,7 @@ class WebServerTest {
         HttpResponse<String> r = get("/?token=" + TOKEN);
         assertEquals(200, r.statusCode());
         assertTrue(r.headers().firstValue("Set-Cookie").isEmpty(), "no session from a query string");
-        assertTrue(r.body().contains("action=\"/login\""), "still the sign-in page");
+        assertTrue(r.body().contains("action=\"login\""), "still the sign-in page");
     }
 
     @Test
@@ -112,7 +113,7 @@ class WebServerTest {
         HttpResponse<String> js = get("/login.js");
         assertEquals(200, js.statusCode());
         assertTrue(js.body().contains("#token="), "the fragment sign-in script");
-        assertTrue(get("/").body().contains("/login.js"));
+        assertTrue(get("/").body().contains("src=\"login.js\""));
         HttpResponse<String> r = post("/login", "token=" + TOKEN, "Content-Type", "application/x-www-form-urlencoded");
         assertEquals(303, r.statusCode());
         String c = r.headers().firstValue("Set-Cookie").orElseThrow();
@@ -198,5 +199,32 @@ class WebServerTest {
         assertEquals(200, post("/api/vms/self/invoke", ok, AUTH, BEARER, "Content-Type", "application/json").statusCode());
         String bad = "{\"name\":\"java.lang:type=Memory\",\"operation\":\"gc\",\"signature\":[\"int\"],\"params\":[\"1\"]}";
         assertEquals(400, post("/api/vms/self/invoke", bad, AUTH, BEARER, "Content-Type", "application/json").statusCode());
+    }
+
+    @Test
+    void basePathMovesTheWholeApp() throws Exception {
+        tearDown();
+        start("--base-path", "/jc/");
+        assertEquals(404, get("/").statusCode());
+        assertEquals(404, get("/api/info").statusCode());
+        assertEquals(404, get("/jcx/").statusCode());
+        HttpResponse<String> r = get("/jc");
+        assertEquals(302, r.statusCode());
+        assertEquals("/jc/", r.headers().firstValue("Location").orElse(""));
+        assertEquals(200, get("/jc/style.css").statusCode());
+        assertEquals(401, get("/jc/api/info").statusCode());
+        assertEquals(200, get("/jc/api/info", "Authorization", "Bearer " + TOKEN).statusCode());
+        String page = get("/jc/").body();
+        assertTrue(page.contains("action=\"login\""), page);
+        assertTrue(page.contains("href=\"style.css\""), page);
+    }
+
+    @Test
+    void basePathIsValidated() {
+        assertEquals("", Config.normalizeBasePath("/"));
+        assertEquals("/a/b", Config.normalizeBasePath("a//b/"));
+        for (String bad : new String[] {"/a/../b", "/a b", "/a?x", "/..", "/a\\b"}) {
+            assertThrows(IllegalArgumentException.class, () -> Config.normalizeBasePath(bad), bad);
+        }
     }
 }

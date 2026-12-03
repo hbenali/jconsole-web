@@ -71,11 +71,11 @@ public final class Main {
 
         String shown = cfg.host.equals("0.0.0.0") || cfg.host.equals("::") ? "localhost" : cfg.host;
         String hostPart = shown.contains(":") ? "[" + shown + "]" : shown;
-        System.out.println("jconsole-web " + version() + " listening on http://" + hostPart + ":" + server.port() + "/");
+        System.out.println("jconsole-web " + version() + " listening on http://" + hostPart + ":" + server.port() + cfg.basePath + "/");
         switch (cfg.auth) {
             case "token" -> {
                 if (cfg.tokenGenerated) {
-                    System.out.println("Open http://" + hostPart + ":" + server.port() + "/#token=" + cfg.token);
+                    System.out.println("Open http://" + hostPart + ":" + server.port() + cfg.basePath + "/#token=" + cfg.token);
                 } else {
                     System.out.println("Sign in with the configured token.");
                 }

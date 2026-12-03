@@ -48,6 +48,8 @@ final class Config {
     final Set<String> allowedEmailDomains = new HashSet<>();
     final Set<String> allowedGroups = new HashSet<>();
     String publicUrl;
+    /** URL prefix the app is served under: "" for the root, otherwise "/x/y" (no trailing slash). */
+    String basePath = "";
     String oidcIssuer;
     String oidcClientId;
     String oidcClientSecret;
@@ -72,6 +74,7 @@ final class Config {
                   --allowed-host H     extra Host header value to accept (repeatable)
                   --allowed-origin O   extra Origin accepted for state-changing requests (repeatable)
                   --public-url URL     external URL of the console (needed for oidc; sets Secure cookies for https)
+                  --base-path PATH     serve under a URL prefix such as /jconsole (default /; for a proxy that keeps the prefix)
 
             JVMs
               -t, --target NAME=URL    add a remote JMX target, e.g.
@@ -128,10 +131,26 @@ final class Config {
     private static final List<String> ENV_FLAGS = List.of("no-local", "no-self", "allow-connect", "allow-write",
             "oidc-allow-any", "insecure-allow-anonymous", "no-serial-filter");
     private static final List<String> ENV_VALUES = List.of("host", "port", "interval", "token", "token-file", "jmx-user",
-            "jmx-password-file", "public-url", "auth", "users-file", "ldap-url", "ldap-dn-template", "auth-header",
+            "jmx-password-file", "public-url", "base-path", "auth", "users-file", "ldap-url", "ldap-dn-template", "auth-header",
             "oidc-issuer", "oidc-client-id", "oidc-client-secret-file", "oidc-scopes", "oidc-user-claim", "oidc-group-claim");
     private static final List<String> ENV_LISTS = List.of("allowed-host", "allowed-origin", "target", "trusted-proxy",
             "admin-user", "allowed-user", "allowed-email-domain", "allowed-group", "connect-allow-host");
+
+    /** "/" or "" means the root; otherwise a clean "/a/b" prefix. Refuses anything that could break a URL or cookie. */
+    static String normalizeBasePath(String v) {
+        String p = v.strip();
+        if (!p.matches("/*[A-Za-z0-9._~-]+(/+[A-Za-z0-9._~-]+)*/*|/*")) {
+            throw new IllegalArgumentException("--base-path must be a plain path such as /jconsole (letters, digits, . _ ~ -)");
+        }
+        p = "/" + p.replaceAll("^/+|/+$", "").replaceAll("/+", "/");
+        if (p.equals("/") || p.contains("/../") || p.endsWith("/..") || p.equals("/.") || p.contains("/./")) {
+            if (p.equals("/")) {
+                return "";
+            }
+            throw new IllegalArgumentException("--base-path must not contain . or .. segments");
+        }
+        return p;
+    }
 
     static String envName(String option) {
         return ENV_PREFIX + option.toUpperCase(Locale.ROOT).replace('-', '_');
@@ -233,6 +252,7 @@ final class Config {
                         case "--allowed-host" -> c.allowedHosts.add(val.toLowerCase(Locale.ROOT));
                         case "--allowed-origin" -> c.allowedOrigins.add(val.replaceAll("/+$", "").toLowerCase(Locale.ROOT));
                         case "--public-url" -> c.publicUrl = val;
+                        case "--base-path" -> c.basePath = normalizeBasePath(val);
                         case "--auth" -> c.auth = val.toLowerCase(Locale.ROOT);
                         case "--users-file" -> c.usersFile = val;
                         case "--ldap-url" -> c.ldapUrl = val;
