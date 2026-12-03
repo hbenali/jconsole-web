@@ -57,7 +57,22 @@ final class Targets {
     private final Config cfg;
     private final Map<String, Conn> open = new ConcurrentHashMap<>();
     private final Map<String, Config.Target> dynamic = new ConcurrentHashMap<>();
+    /** Credentials a browser gave for a dynamic target, kept so a reconnect after an I/O error still logs in. */
+    private final Map<String, String[]> dynamicCredentials = new ConcurrentHashMap<>();
     private final AtomicInteger dynamicSeq = new AtomicInteger();
+    /** One lock per known target id: a target that hangs only delays requests to that same target. */
+    private final Map<String, Object> locks = new ConcurrentHashMap<>();
+    /** A failed connect, answered again for a few seconds instead of every request waiting for its own timeout. */
+    private record Failure(TargetException error, long until) {}
+    private final Map<String, Failure> failures = new ConcurrentHashMap<>();
+    /** For tests: whether credentials are kept for this id. */
+    boolean hasCredentials(String id) {
+        return dynamicCredentials.containsKey(id);
+    }
+
+    /** Test hook: runs after a connect succeeded, just before the connection is stored. */
+    volatile Runnable beforeStore;
+    private static final long FAILURE_CACHE_MS = 5_000;
     private final ExecutorService connector = Executors.newCachedThreadPool(r -> {
         Thread t = new Thread(r, "jmx-connect");
         t.setDaemon(true);
@@ -138,7 +153,7 @@ final class Targets {
     }
 
     /** Registers a URL given by the browser (only when --allow-connect). */
-    String addDynamic(String name, String url) throws TargetException {
+    synchronized String addDynamic(String name, String url) throws TargetException {
         if (!cfg.allowConnect) {
             throw new TargetException(403, "connecting to arbitrary JMX URLs is disabled (start with --allow-connect)", null);
         }
@@ -158,36 +173,114 @@ final class Targets {
         return id;
     }
 
+    /** The id of a configured target: t0, t1, ... with no other spelling (t00 would be a second connection to t0). */
+    private static final java.util.regex.Pattern TARGET_ID = java.util.regex.Pattern.compile("t(0|[1-9][0-9]{0,8})");
+
+    /** Refuses ids that name no target before any lock or connection is made for them. */
+    private void requireKnown(String id) throws TargetException {
+        boolean known = (id.equals("self") && !cfg.noSelf)
+                || (TARGET_ID.matcher(id).matches() && Integer.parseInt(id.substring(1)) < cfg.targets.size())
+                || dynamic.containsKey(id)
+                || (!cfg.noLocal && id.matches("pid[1-9][0-9]{0,18}") && listedLocally(id.substring(3)));
+        if (!known) {
+            throw new TargetException(404, "unknown JVM", null);
+        }
+    }
+
+    /** Only JVMs the attach API lists get a lock and a cache entry, so made-up pids cannot grow the maps. */
+    private static boolean listedLocally(String pid) {
+        try {
+            for (VirtualMachineDescriptor d : VirtualMachine.list()) {
+                if (d.id().equals(pid)) {
+                    return true;
+                }
+            }
+        } catch (RuntimeException | Error e) {
+            // no attach API: no local JVMs
+        }
+        return false;
+    }
+
+    private Object lockFor(String id) {
+        return locks.computeIfAbsent(id, k -> new Object());
+    }
+
     Conn get(String id) throws TargetException {
         Conn c = open.get(id);
         if (c != null) {
             return c;
         }
-        synchronized (this) {
+        requireKnown(id);
+        synchronized (lockFor(id)) {
             c = open.get(id);
             if (c != null) {
                 return c;
             }
-            c = connect(id, null, null);
-            open.put(id, c);
-            return c;
+            Failure f = failures.get(id);
+            if (f != null) {
+                if (f.until() > System.currentTimeMillis()) {
+                    throw f.error();
+                }
+                failures.remove(id);
+            }
+            String[] cred = dynamicCredentials.get(id);
+            return remember(id, cred == null ? null : cred[0], cred == null ? null : cred[1]);
         }
     }
 
-    /** Connects with credentials given by the browser (dynamic targets only). */
+    /** Connects with credentials given by the browser (dynamic targets only); they are kept for reconnects. */
     Conn getWithCredentials(String id, String user, String password) throws TargetException {
         if (!dynamic.containsKey(id)) {
             return get(id);
         }
-        synchronized (this) {
+        synchronized (lockFor(id)) {
+            if (!dynamic.containsKey(id)) {
+                throw new TargetException(404, "unknown JVM", null); // closed while we waited: keep no credentials
+            }
             Conn old = open.remove(id);
             if (old != null) {
                 closeQuietly(old);
             }
-            Conn c = connect(id, user, password);
-            open.put(id, c);
-            return c;
+            if (user != null && !user.isEmpty() && password != null) {
+                dynamicCredentials.put(id, new String[] {user, password});
+            } else {
+                dynamicCredentials.remove(id);
+            }
+            failures.remove(id);
+            return remember(id, user, password);
         }
+    }
+
+    /** Connects (the caller holds the id's lock) and caches the connection, or the failure for a few seconds. */
+    private Conn remember(String id, String user, String password) throws TargetException {
+        Conn c;
+        try {
+            c = connect(id, user, password);
+        } catch (TargetException e) {
+            if (id.startsWith("c") && !dynamic.containsKey(id)) {
+                dynamicCredentials.remove(id); // closed during the connect: nothing of it stays
+                throw new TargetException(404, "unknown JVM", null);
+            }
+            if (e.status >= 500) {
+                failures.put(id, new Failure(e, System.currentTimeMillis() + FAILURE_CACHE_MS));
+            }
+            throw e;
+        }
+        failures.remove(id);
+        Runnable hook = beforeStore;
+        if (hook != null) {
+            hook.run();
+        }
+        open.put(id, c);
+        // Stored first, checked after: close() removes the target from `dynamic` before dropping the connection, so
+        // either it sees the stored connection and drops it, or this check sees the target gone and does.
+        if (id.startsWith("c") && !dynamic.containsKey(id)) {
+            open.remove(id, c);
+            closeQuietly(c);
+            dynamicCredentials.remove(id);
+            throw new TargetException(404, "unknown JVM", null);
+        }
+        return c;
     }
 
     private Conn connect(String id, String user, String password) throws TargetException {
@@ -212,7 +305,7 @@ final class Targets {
             Config.Target t = null;
             String u = user;
             String p = password;
-            if (id.matches("t\\d+")) {
+            if (TARGET_ID.matcher(id).matches()) {
                 int i = Integer.parseInt(id.substring(1));
                 if (i < cfg.targets.size()) {
                     t = cfg.targets.get(i);
@@ -234,14 +327,17 @@ final class Targets {
     }
 
     private Conn attachLocal(String id, String pid) throws Exception {
-        VirtualMachine vm = VirtualMachine.attach(pid);
-        try {
-            String addr = vm.startLocalManagementAgent();
-            JMXConnector c = withTimeout(() -> JMXConnectorFactory.connect(new JMXServiceURL(addr)));
-            return new Conn(id, c.getMBeanServerConnection(), c);
-        } finally {
-            vm.detach();
-        }
+        // attach and agent start have no timeout of their own: a stopped (SIGSTOP) JVM would hang them forever
+        String addr = withTimeout(() -> {
+            VirtualMachine vm = VirtualMachine.attach(pid);
+            try {
+                return vm.startLocalManagementAgent();
+            } finally {
+                vm.detach();
+            }
+        });
+        JMXConnector c = withTimeout(() -> JMXConnectorFactory.connect(new JMXServiceURL(addr)));
+        return new Conn(id, c.getMBeanServerConnection(), c);
     }
 
     private Conn connectUrl(String id, String url, String user, String password) throws Exception {
@@ -295,8 +391,13 @@ final class Targets {
 
     /** Close a connection and remove a browser-added target. */
     void close(String id) {
+        dynamic.remove(id); // first: a connect finishing meanwhile sees the target is gone (remember())
+        dynamicCredentials.remove(id);
+        failures.remove(id);
         drop(id);
-        dynamic.remove(id);
+        if (id.startsWith("c")) {
+            locks.remove(id);
+        }
     }
 
     void close() {

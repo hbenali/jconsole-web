@@ -83,6 +83,10 @@ public final class Main {
             case "none" -> System.out.println("WARNING: authentication is off (--auth none): anyone who can reach this port has access.");
             default -> System.out.println("Authentication: " + cfg.auth);
         }
+        String plain = cfg.plainTextSecretsWarning();
+        if (plain != null) {
+            System.out.println("WARNING: " + plain);
+        }
         if (cfg.allowWrite && cfg.auth.equals("none")) {
             System.out.println("WARNING: --allow-write without authentication.");
         } else if (cfg.allowWrite) {

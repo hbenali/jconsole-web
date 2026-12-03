@@ -8,7 +8,7 @@ import java.io.ObjectInputFilter;
  * management and RMI types; everything else is refused, with limits on depth, size and references.
  */
 final class SerialFilter {
-    static final String PATTERN = "maxdepth=40;maxrefs=200000;maxbytes=16777216;maxarray=1000000;"
+    static final String PATTERN = "maxdepth=20;maxrefs=200000;maxbytes=16777216;maxarray=1000000;"
             + "java.**;javax.management.**;javax.rmi.**;javax.security.auth.**;javax.net.**;"
             + "sun.rmi.**;sun.management.**;com.sun.jmx.**;com.sun.management.**;jdk.management.**;"
             + "com.sun.jndi.rmi.registry.**;!*";

@@ -31,7 +31,9 @@ class SerialFilterTest {
     void refusesForeignClassesAndOversizedStreams() {
         ObjectInputFilter f = SerialFilter.filter();
         assertEquals(Status.REJECTED, f.checkInput(info(SerialFilterTest.class, 1, 1, 10, -1)), "application classes are refused");
-        assertEquals(Status.REJECTED, f.checkInput(info(String.class, 41, 1, 10, -1)), "too deep");
+        assertEquals(Status.REJECTED, f.checkInput(info(String.class, 21, 1, 10, -1)),
+                "too deep: nested HashSets cost 2^depth to hash; real JMX payloads measured at 12 (attributes) and 10 (thread dumps)");
+        assertEquals(Status.ALLOWED, f.checkInput(info(String.class, 20, 1, 10, -1)));
         assertEquals(Status.REJECTED, f.checkInput(info(String.class, 1, 1, 17_000_000, -1)), "too many bytes");
         assertEquals(Status.REJECTED, f.checkInput(info(byte[].class, 1, 1, 10, 2_000_000)), "array too long");
         assertTrue(SerialFilter.PATTERN.endsWith("!*"), "everything not listed stays denied");

@@ -628,6 +628,20 @@ class AuthTest {
     }
 
     @Test
+    void anOverlongOidcNameIsRefusedNotTruncated() throws Exception {
+        // a cut name could equal an --admin-user entry the full name does not
+        FakeIdp idp = idpAt("--oidc-allow-any");
+        try {
+            idp.claims.put("preferred_username", "a".repeat(129));
+            assertEquals(403, oidcCallback(idp, "good-code", false).statusCode());
+            idp.claims.put("preferred_username", "a".repeat(128));
+            assertEquals(200, oidcCallback(idp, "good-code", false).statusCode());
+        } finally {
+            idp.srv.stop(0);
+        }
+    }
+
+    @Test
     void formModeRefusesAnAdminUserThatCanNeverMatch() {
         Config cfg = Config.parse(new String[] {"-p", "0", "--no-local", "--auth", "form", "--ldap-url", "ldaps://ldap.example.org",
                 "--ldap-dn-template", "uid={0},dc=example,dc=org", "--allow-write", "--admin-user", "Bob Smith"}, Map.of());

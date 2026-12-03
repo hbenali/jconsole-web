@@ -12,10 +12,14 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /** Who is calling: sessions, token, password, trusted-proxy header and OIDC identities. */
 final class Auth {
+    /** The {@code credential} of a directory (LDAP) sign-in: its role is re-read from the users file like a file sign-in. */
+    static final String LDAP_CREDENTIAL = "(ldap)";
+
     /**
      * A signed-in user. {@code admin} may write when --allow-write is on. {@code credential} is the users-file hash a
-     * form sign-in was checked against (null for other sign-ins): such a session is only honoured while that user
-     * still exists with the same hash.
+     * form sign-in was checked against, {@link #LDAP_CREDENTIAL} for a directory sign-in, null for other sign-ins: a
+     * users-file session is only honoured while that user still exists with the same hash, and both follow role
+     * changes in the users file.
      */
     record Principal(String name, boolean admin, String credential) {
         Principal(String name, boolean admin) {
@@ -127,12 +131,28 @@ final class Auth {
             sessions.remove(id);
             return null;
         }
-        Principal p = s.who;
+        Principal p = current(s.who);
+        if (p == null) {
+            sessions.remove(id);
+        }
+        return p;
+    }
+
+    /**
+     * A remembered sign-in (session or cached basic header) as it stands now, or null when it no longer holds. A
+     * users-file sign-in lives only as long as its entry (removed user or new password end it); users-file and LDAP
+     * sign-ins both take the role the users file gives now.
+     */
+    private Principal current(Principal p) {
+        if (LDAP_CREDENTIAL.equals(p.credential())) {
+            // the directory checked the password at sign-in; the users file still decides the role, now
+            UserStore.Entry e = users.configured() ? users.find(p.name()) : null;
+            boolean admin = isAdminCanonical(p.name(), e == null ? null : e.admin());
+            return admin == p.admin() ? p : new Principal(p.name(), admin, p.credential());
+        }
         if (p.credential() != null) {
-            // a users-file sign-in lives only as long as its entry: removed user, new password or new role take effect now
             UserStore.Entry e = users.find(p.name());
             if (e == null || !e.hash().equals(p.credential())) {
-                sessions.remove(id);
                 return null;
             }
             boolean admin = isAdminCanonical(p.name(), e.admin());
@@ -153,27 +173,27 @@ final class Auth {
 
     /** Token mode. Counts failures per client address. */
     Principal verifyToken(String candidate, String client) throws AuthException {
-        if (throttle.blocked("ip:" + client)) {
+        if (throttle.blocked(ipKey(client))) {
             throw new AuthException(429, "too many failed attempts, wait a minute");
         }
         if (candidate != null && tokenDigest != null && MessageDigest.isEqual(sha256(candidate), tokenDigest)) {
             Audit.event("login", "token", client, "mode=token");
             return new Principal("token", isAdmin("token", null));
         }
-        throttle.fail("ip:" + client);
+        throttle.fail(ipKey(client));
         Audit.event("login-failed", "-", client, "mode=token");
         return null;
     }
 
     /** Bearer token on API calls (token mode only). Wrong tokens count as failures, like the sign-in form. */
     boolean bearerOk(String candidate, String client) throws AuthException {
-        if (throttle.blocked("ip:" + client)) {
+        if (throttle.blocked(ipKey(client))) {
             throw new AuthException(429, "too many failed attempts, wait a minute");
         }
         if (tokenDigest != null && MessageDigest.isEqual(sha256(candidate), tokenDigest)) {
             return true;
         }
-        throttle.fail("ip:" + client);
+        throttle.fail(ipKey(client));
         Audit.event("login-failed", "-", client, "mode=token-bearer");
         return false;
     }
@@ -189,7 +209,7 @@ final class Auth {
             throw new AuthException(401, "wrong user name or password");
         }
         String ukey = "user:" + user;
-        if (throttle.blocked("ip:" + client, ukey)) {
+        if (throttle.blocked(ipKey(client), ukey)) {
             Audit.event("login-blocked", user, client, "mode=" + mode);
             throw new AuthException(429, "too many failed attempts, wait a minute");
         }
@@ -206,12 +226,12 @@ final class Auth {
                 Audit.event("login", user, client, "mode=" + mode + " source=ldap");
                 // an explicit role in the users file also applies when the password was accepted by LDAP
                 UserStore.Entry fileEntry = users.configured() ? users.find(user) : null;
-                return new Principal(user, isAdminCanonical(user, fileEntry == null ? null : fileEntry.admin()));
+                return new Principal(user, isAdminCanonical(user, fileEntry == null ? null : fileEntry.admin()), LDAP_CREDENTIAL);
             }
         } finally {
             java.util.Arrays.fill(pw, '\0');
         }
-        throttle.fail("ip:" + client, ukey);
+        throttle.fail(ipKey(client), ukey);
         Audit.event("login-failed", user, client, "mode=" + mode);
         throw new AuthException(401, "wrong user name or password");
     }
@@ -234,7 +254,11 @@ final class Auth {
         long now = System.currentTimeMillis();
         Cached c = basicCache.get(key);
         if (c != null && c.expires > now) {
-            return c.who;
+            Principal p = current(c.who); // role changes and removed users apply now, not when the entry expires
+            if (p != null) {
+                return p;
+            }
+            basicCache.remove(key); // the password changed: check the header again (it fails, and is counted)
         }
         Principal p = checkBasic(header, client);
         if (p != null) {
@@ -313,6 +337,30 @@ final class Auth {
             }
         }
         return peer.getHostAddress();
+    }
+
+    /**
+     * The address failed logins are counted against: an IPv6 client is keyed by its /64, since one host usually owns
+     * a whole /64 and could otherwise pick a new address for every guess.
+     */
+    static String throttleAddress(String client) {
+        if (client == null || client.indexOf(':') < 0) {
+            return client;
+        }
+        try {
+            byte[] a = InetAddress.getByName(client).getAddress();
+            if (a.length != 16) {
+                return client;
+            }
+            java.util.Arrays.fill(a, 8, 16, (byte) 0);
+            return InetAddress.getByAddress(a).getHostAddress() + "/64";
+        } catch (java.net.UnknownHostException e) {
+            return client;
+        }
+    }
+
+    static String ipKey(String client) {
+        return "ip:" + throttleAddress(client);
     }
 
     boolean isProxy(InetAddress a) {

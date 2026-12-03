@@ -24,6 +24,25 @@ class JsonTest {
     }
 
     @Test
+    void everyNumberJavaScriptWouldRoundIsAString() {
+        assertEquals("\"-9223372036854775808\"", Json.write(Long.MIN_VALUE), "Math.abs(Long.MIN_VALUE) is negative");
+        assertEquals("9007199254740991", Json.write(9007199254740991L));
+        assertEquals("-9007199254740991", Json.write(-9007199254740991L));
+        assertEquals("\"9007199254740992\"", Json.write(9007199254740992L));
+        assertEquals("\"-9007199254740992\"", Json.write(-9007199254740992L));
+        assertEquals("\"123456789012345678901234567890\"", Json.write(new java.math.BigInteger("123456789012345678901234567890")));
+        assertEquals("\"0.1000000000000000055511151231257827\"", Json.write(new java.math.BigDecimal("0.1000000000000000055511151231257827")));
+    }
+
+    @Test
+    void outputHasAHardCeiling() {
+        String mb = "x".repeat(1_000_000);
+        List<String> big = java.util.Collections.nCopies(20, mb);
+        IllegalStateException e = assertThrows(IllegalStateException.class, () -> Json.write(big));
+        assertEquals("the response is too large", e.getMessage());
+    }
+
+    @Test
     void rejectsGarbageAndDeepNesting() {
         assertThrows(Json.ParseException.class, () -> Json.parse("{\"a\":}"));
         assertThrows(Json.ParseException.class, () -> Json.parse("[1,2] x"));

@@ -43,6 +43,9 @@ final class WebServer {
     private final Auth auth;
     private final Map<String, byte[]> assets = new ConcurrentHashMap<>();
     private final AtomicInteger streams = new AtomicInteger();
+    /** Open live streams per user (or per client address where all share one identity), see {@link #streamOwner}. */
+    private final Map<String, AtomicInteger> streamsPerUser = new ConcurrentHashMap<>();
+    private static final int MAX_STREAMS_PER_USER = 4;
     private final Set<String> allowedHosts = new HashSet<>();
     private final Set<String> allowedOrigins = new HashSet<>();
     private final boolean enforceHost;
@@ -67,14 +70,22 @@ final class WebServer {
             URI u = URI.create(cfg.publicUrl);
             allowedHosts.add((u.getPort() >= 0 ? u.getHost() + ":" + u.getPort() : u.getHost()).toLowerCase(Locale.ROOT));
             allowedHosts.add(u.getHost().toLowerCase(Locale.ROOT));
-            allowedOrigins.add(cfg.publicUrl.replaceAll("/+$", "").toLowerCase(Locale.ROOT));
+            // an Origin header is scheme://host[:port], never a path: the public URL's path is not part of it
+            // ... and a browser leaves out the scheme's default port
+            boolean defaultPort = u.getPort() < 0 || (u.getPort() == 443 && "https".equalsIgnoreCase(u.getScheme()))
+                    || (u.getPort() == 80 && "http".equalsIgnoreCase(u.getScheme()));
+            allowedOrigins.add((u.getScheme() + "://" + u.getHost() + (defaultPort ? "" : ":" + u.getPort()))
+                    .toLowerCase(Locale.ROOT));
             secure = "https".equals(u.getScheme());
         }
         this.secureCookies = secure;
-        // __Host- needs Path=/; under a prefix the cookies are __Secure- and scoped to the prefix instead
-        String cp = secure ? (cfg.basePath.isEmpty() ? "__Host-" : "__Secure-") : "";
-        this.sessionCookieName = cp + SESSION_NAME;
-        this.oidcCookieName = cp + OIDC_NAME;
+        // Over https the cookies are always __Host- (Path=/): a sibling subdomain can neither set nor overwrite them,
+        // which a __Secure- cookie scoped to the base path would allow. The base path goes into the name instead, so
+        // two instances under different prefixes of one host keep separate sessions.
+        String suffix = cookieSuffix(cfg.basePath);
+        String cp = secure ? "__Host-" : "";
+        this.sessionCookieName = cp + SESSION_NAME + suffix;
+        this.oidcCookieName = cp + OIDC_NAME + suffix;
         if (loopback) {
             allowedHosts.addAll(List.of("localhost", "127.0.0.1", "[::1]"));
         }
@@ -82,9 +93,11 @@ final class WebServer {
     }
 
     void start() throws IOException {
-        // Slow-client limits: give up on a request that is not fully received within 30 s (response time is left
-        // unlimited on purpose, live streams are long responses). Read when the first server is created.
-        System.setProperty("sun.net.httpserver.maxReqTime", "30");
+        // Slow-client limits: give up on a request that is not fully received within 10 s (response time is left
+        // unlimited on purpose, live streams are long responses). Read when the first server is created. A partial
+        // request holds a worker until then, so a client opening ~64 of them stalls the server for that long: keep it
+        // short, and put a request-buffering reverse proxy in front of any exposed deployment.
+        System.setProperty("sun.net.httpserver.maxReqTime", "10");
         System.setProperty("sun.net.httpserver.idleInterval", "30");
         http = HttpServer.create(new InetSocketAddress(cfg.host, cfg.port), 128);
         // A fixed pool with a bounded queue (a pool with a queue only grows past its core size once the queue is full):
@@ -119,6 +132,15 @@ final class WebServer {
     private void handle(HttpExchange ex) throws IOException {
         try {
             securityHeaders(ex.getResponseHeaders());
+            if (ex.getRequestURI().getRawPath().equals("/healthz")) {
+                // container health checks: no sign-in, no Host check, outside the base path; says nothing but "ok"
+                if (ex.getRequestMethod().equals("GET") || ex.getRequestMethod().equals("HEAD")) {
+                    send(ex, 200, "text/plain; charset=utf-8", "ok\n".getBytes(StandardCharsets.UTF_8));
+                } else {
+                    text(ex, 405, "method not allowed");
+                }
+                return;
+            }
             if (enforceHost && !hostAllowed(ex)) {
                 text(ex, 421, "unknown Host header (use --allowed-host to add it)");
                 return;
@@ -343,7 +365,8 @@ final class WebServer {
     }
 
     private String cookie(String name, String value, long maxAge, String sameSite) {
-        return name + "=" + value + "; Path=" + (cfg.basePath.isEmpty() ? "/" : cfg.basePath) + "; HttpOnly; SameSite=" + sameSite + "; Max-Age=" + maxAge
+        String path = secureCookies || cfg.basePath.isEmpty() ? "/" : cfg.basePath; // __Host- requires Path=/
+        return name + "=" + value + "; Path=" + path + "; HttpOnly; SameSite=" + sameSite + "; Max-Age=" + maxAge
                 + (secureCookies ? "; Secure" : "");
     }
 
@@ -358,10 +381,10 @@ final class WebServer {
             text(ex, 403, "cross-origin request refused");
             return;
         }
-        String ct = String.valueOf(ex.getRequestHeaders().getFirst("Content-Type")).toLowerCase(Locale.ROOT);
+        String ct = mediaType(ex);
         String body = readBody(ex);
         Map<String, String> in = new LinkedHashMap<>();
-        boolean form = ct.startsWith("application/x-www-form-urlencoded");
+        boolean form = ct.equals("application/x-www-form-urlencoded");
         if (form) {
             for (String k : List.of("token", "username", "password")) {
                 String v = formParam(body, k);
@@ -369,7 +392,7 @@ final class WebServer {
                     in.put(k, v);
                 }
             }
-        } else if (ct.startsWith("application/json")) {
+        } else if (ct.equals("application/json")) {
             try {
                 if (Json.parse(body) instanceof Map<?, ?> m) {
                     for (String k : List.of("token", "username", "password")) {
@@ -452,7 +475,7 @@ final class WebServer {
 
     private void oidcLogin(HttpExchange ex) throws IOException {
         // each start stores a pending login: count them per client so one client cannot fill the table
-        String ip = "oidc:" + client(ex);
+        String ip = "oidc:" + Auth.throttleAddress(client(ex));
         if (auth.throttle.blocked(ip)) {
             ex.getResponseHeaders().set("Retry-After", "60");
             text(ex, 429, "too many sign-in attempts, wait a minute");
@@ -583,7 +606,7 @@ final class WebServer {
         Targets.Conn c = targets.get(id);
         try {
             if (get && what.equals("stream") && seg.length == 3) {
-                stream(ex, c);
+                stream(ex, c, who);
             } else if (get && what.equals("summary")) {
                 json(ex, 200, Metrics.summary(c.mbs));
             } else if (get && what.equals("sample")) {
@@ -647,9 +670,33 @@ final class WebServer {
         Audit.event(type, who.name(), client(ex), detail);
     }
 
+    /**
+     * The base path as a cookie-name suffix, one-to-one: letters and digits stay, every other character becomes
+     * {@code _} and its two hex digits, so /a-b, /a_b and /a/b give three different names.
+     */
+    static String cookieSuffix(String basePath) {
+        if (basePath.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder("_");
+        for (char ch : basePath.substring(1).toCharArray()) {
+            if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) {
+                sb.append(ch);
+            } else {
+                sb.append('_').append(String.format("%02x", (int) ch)); // base paths are ASCII (validated)
+            }
+        }
+        return sb.toString();
+    }
+
+    /** The media type of the request, lower case, without parameters ("application/json; charset=utf-8"). */
+    private static String mediaType(HttpExchange ex) {
+        String ct = ex.getRequestHeaders().getFirst("Content-Type");
+        return ct == null ? "" : ct.split(";", 2)[0].strip().toLowerCase(Locale.ROOT);
+    }
+
     private void requireJson(HttpExchange ex) throws Targets.TargetException {
-        String ct = String.valueOf(ex.getRequestHeaders().getFirst("Content-Type")).toLowerCase(Locale.ROOT);
-        if (!ct.startsWith("application/json")) {
+        if (!mediaType(ex).equals("application/json")) {
             throw new Targets.TargetException(415, "Content-Type must be application/json", null);
         }
     }
@@ -659,10 +706,7 @@ final class WebServer {
             throw new Targets.TargetException(403, "write operations are disabled (start with --allow-write)", null);
         }
         requireAdmin(who);
-        String ct = String.valueOf(ex.getRequestHeaders().getFirst("Content-Type")).toLowerCase(Locale.ROOT);
-        if (!ct.startsWith("application/json")) {
-            throw new Targets.TargetException(415, "Content-Type must be application/json", null);
-        }
+        requireJson(ex);
     }
 
     private static ObjectName objectName(String s) {
@@ -682,9 +726,43 @@ final class WebServer {
 
     // ---- SSE --------------------------------------------------------------
 
-    private void stream(HttpExchange ex, Targets.Conn c) throws IOException {
+    /**
+     * Whose share of the live streams a request uses: the signed-in user, or, where everyone signs in alike (one shared
+     * token, no sign-in), the client address (an IPv6 client by its /64).
+     */
+    private String streamOwner(HttpExchange ex, Principal who) {
+        boolean shared = cfg.auth.equals("token") || cfg.auth.equals("none");
+        return shared ? "addr:" + Auth.throttleAddress(client(ex)) : "user:" + who.name();
+    }
+
+    /** Takes one of the owner's stream slots; false when the owner has them all. */
+    private boolean takeStreamSlot(String owner) {
+        AtomicInteger n = streamsPerUser.compute(owner, (k, v) -> {
+            AtomicInteger c = v == null ? new AtomicInteger() : v;
+            c.incrementAndGet();
+            return c;
+        });
+        if (n.get() > MAX_STREAMS_PER_USER) {
+            releaseStreamSlot(owner);
+            return false;
+        }
+        return true;
+    }
+
+    /** Gives a slot back; the entry goes when its last stream does, so the map only holds owners with open streams. */
+    private void releaseStreamSlot(String owner) {
+        streamsPerUser.computeIfPresent(owner, (k, v) -> v.decrementAndGet() <= 0 ? null : v);
+    }
+
+    private void stream(HttpExchange ex, Targets.Conn c, Principal who) throws IOException {
+        String owner = streamOwner(ex, who);
+        if (!takeStreamSlot(owner)) {
+            json(ex, 429, Json.obj("error", "too many open live streams for you"));
+            return;
+        }
         if (streams.incrementAndGet() > MAX_STREAMS) {
             streams.decrementAndGet();
+            releaseStreamSlot(owner);
             json(ex, 429, Json.obj("error", "too many open live streams"));
             return;
         }
@@ -726,6 +804,7 @@ final class WebServer {
             // browser went away
         } finally {
             streams.decrementAndGet();
+            releaseStreamSlot(owner);
         }
     }
 

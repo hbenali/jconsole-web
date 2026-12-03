@@ -74,7 +74,7 @@ Local JVMs need nothing: jconsole-web attaches and starts the management agent i
 | `--allow-write` | allow setting attributes, invoking operations and GC (**off by default**) |
 | `--auth MODE` | `token` (default), `none`, `basic`, `form`, `header`, `oidc` |
 | `--public-url URL` | external URL (needed for `oidc`; `https` makes cookies `Secure`) |
-| `--base-path PATH` | serve under a URL prefix such as `/jconsole` (default `/`); for a proxy that does not strip the prefix. With `oidc`, include the prefix in `--public-url` |
+| `--base-path PATH` | serve under a URL prefix such as `/jconsole` (default `/`); for a proxy that does not strip the prefix. With `oidc`, `--public-url` must end with it (checked at start) |
 
 ### Environment variables and secrets
 
@@ -109,7 +109,14 @@ file is an error rather than a guess. There is deliberately no command-line opti
 ## Authentication
 
 Every mode keeps the same protections: strict CSP, `HttpOnly` + `SameSite=Strict` session cookie, Origin check on
-every state-changing request, JSON-only write API, failed-login limiting, Host-header check on loopback.
+every state-changing request, JSON-only write API, failed-login limiting (per account and per client address, an
+IPv6 client counted by its /64), Host-header check on loopback, at most 4 live streams per user (per client address
+in `token` and `none` modes, where everyone signs in alike). Over https the
+cookies are `__Host-` cookies (`Path=/`; under `--base-path` the prefix goes into the cookie name, so every
+backend on that host receives them: share a host only with backends you trust). `GET /healthz`
+answers `ok` without sign-in for container health checks (the Docker image declares a `HEALTHCHECK` on it) and says
+nothing else. A secret-based mode bound to a non-loopback address without an `https` `--public-url` prints a warning
+at start: put TLS in front.
 
 | Mode | How it works |
 | --- | --- |

@@ -75,11 +75,12 @@ final class MBeans {
         }
         Map<String, Object> values = new LinkedHashMap<>();
         Map<String, String> errors = new LinkedHashMap<>();
+        Values.Budget budget = new Values.Budget(); // one for all attributes: they may all share one large value
         if (!readable.isEmpty()) {
             try {
                 AttributeList got = c.getAttributes(name, readable.toArray(new String[0]));
                 for (Attribute a : got.asList()) {
-                    values.put(a.getName(), Values.toJson(a.getValue()));
+                    values.put(a.getName(), Values.toJson(a.getValue(), budget));
                 }
             } catch (Exception e) {
                 // fall back to one by one below
@@ -87,7 +88,7 @@ final class MBeans {
             for (String a : readable) {
                 if (!values.containsKey(a)) {
                     try {
-                        values.put(a, Values.toJson(c.getAttribute(name, a)));
+                        values.put(a, Values.toJson(c.getAttribute(name, a), budget));
                     } catch (Exception e) {
                         errors.put(a, Targets.rootMessage(e));
                     }

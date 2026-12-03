@@ -62,6 +62,64 @@ class ValuesTest {
         assertTrue((System.nanoTime() - t) / 1_000_000 < 5_000, "and it is quick");
     }
 
+    // ---- hostile values that are small on the wire (audit 2026-12-03) --------------------------
+
+    /** Each level holds the same child twice: n levels serialize in n objects but print as 2^n leaves. */
+    private static Object doubling(int levels) {
+        Object level = "leaf";
+        for (int i = 0; i < levels; i++) {
+            level = java.util.Arrays.asList(level, level);
+        }
+        return level;
+    }
+
+    @Test
+    void aContainerAtTheDepthLimitIsNotPrinted() {
+        String json = Json.write(Values.toJson(doubling(24)));
+        assertTrue(json.length() < 100_000, "a doubling structure must not be expanded by toString(), was " + json.length());
+    }
+
+    @Test
+    void mapKeysAreBoundedLikeValues() {
+        String json = Json.write(Values.toJson(Map.of(doubling(22), 1)));
+        assertTrue(json.length() < 100_000, "a map key must not be printed whole, was " + json.length());
+    }
+
+    @Test
+    void oneSharedLongStringCannotFillTheResponse() {
+        String s = "x".repeat(20_000);
+        List<Object> outer = new java.util.ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            outer.add(java.util.Collections.nCopies(500, s));
+        }
+        String json = Json.write(Values.toJson(outer));
+        assertTrue(json.length() < 5_000_000, "characters are budgeted, not only values: was " + json.length());
+        assertTrue(json.contains("too large"));
+    }
+
+    @Test
+    void unknownObjectsShowTheirTypeNotTheirToString() {
+        Object hostile = new java.util.EventObject("src") {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            public String toString() {
+                throw new AssertionError("toString() of an unknown object must not be called");
+            }
+        };
+        Object out = Values.toJson(hostile);
+        assertEquals("(" + hostile.getClass().getName() + ")", out);
+        assertEquals("d:type=x", Values.toJson(objectName("d:type=x")), "known value types still show their text");
+    }
+
+    private static javax.management.ObjectName objectName(String s) {
+        try {
+            return new javax.management.ObjectName(s);
+        } catch (javax.management.MalformedObjectNameException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     @Test
     void toJsonBoundsSizeAndDepth() {
         assertEquals(5, Values.toJson(5));

@@ -20,6 +20,9 @@ COPY target/jconsole-web-*.jar /app/jconsole-web.jar
 
 USER 10001:10001
 EXPOSE 8080
+# /healthz answers "ok" without sign-in (and nothing else). Adjust the port if you pass -p.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1
 # Inside a container the only local JVM is this one, so list remote targets with --target
 # or pass --allow-connect. The access token is printed to the log unless JCONSOLE_WEB_TOKEN is set.
 # JVM flags come from JCONSOLE_WEB_JAVA_OPTS (heap, GC, -D properties...). Split on spaces, no globbing.

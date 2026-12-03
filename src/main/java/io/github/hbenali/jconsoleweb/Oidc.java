@@ -202,7 +202,11 @@ final class Oidc {
         if (!ok) {
             throw new OidcException("your account is not allowed to use this console");
         }
-        return name.length() > 128 ? name.substring(0, 128) : name;
+        if (name.length() > 128) {
+            // never cut: a cut name could equal an --admin-user entry the full name does not
+            throw new OidcException("the user name in the ID token is too long");
+        }
+        return name;
     }
 
     private static String firstString(Map<String, Object> claims, String... names) {

@@ -8,15 +8,25 @@ import java.util.Map;
 /** Minimal JSON writer and parser (maps, lists, strings, numbers, booleans, null). */
 final class Json {
     private static final int MAX_DEPTH = 32;
+    /** No response is larger than this (characters): whatever a monitored JVM sends, the server does not run out of memory. */
+    static final int MAX_OUTPUT = 16 * 1024 * 1024;
+    private static final long JS_SAFE = 9007199254740991L; // 2^53 - 1
 
     private Json() {}
 
     // ---- writer -----------------------------------------------------------
 
+    /** Writes a value; throws IllegalStateException("the response is too large") beyond {@link #MAX_OUTPUT}. */
     static String write(Object value) {
         StringBuilder sb = new StringBuilder();
         write(sb, value);
         return sb.toString();
+    }
+
+    private static void bound(StringBuilder sb) {
+        if (sb.length() > MAX_OUTPUT) {
+            throw new IllegalStateException("the response is too large");
+        }
     }
 
     static void write(StringBuilder sb, Object v) {
@@ -31,11 +41,26 @@ final class Json {
             } else {
                 sb.append(v);
             }
-        } else if (v instanceof Long l && Math.abs(l) > 9007199254740991L) {
-            // beyond 2^53 a JS number would silently lose digits: send a string
+        } else if (v instanceof Long l && (l > JS_SAFE || l < -JS_SAFE)) {
+            // beyond 2^53 a JS number would silently lose digits: send a string (Math.abs(Long.MIN_VALUE) is negative)
             sb.append('"').append(l).append('"');
-        } else if (v instanceof Number || v instanceof Boolean) {
+        } else if (v instanceof java.math.BigInteger || v instanceof java.math.BigDecimal) {
+            sb.append('"').append(v).append('"'); // arbitrary precision: JS would round it
+        } else if (v instanceof Integer || v instanceof Short || v instanceof Byte || v instanceof Long || v instanceof Boolean) {
             sb.append(v);
+        } else if (v instanceof java.util.concurrent.atomic.AtomicLong || v instanceof java.util.concurrent.atomic.AtomicInteger
+                || v instanceof java.util.concurrent.atomic.LongAdder || v instanceof java.util.concurrent.atomic.LongAccumulator) {
+            // integral, and printed from their long value (beyond 2^53 a string, as for Long)
+            long l = ((Number) v).longValue();
+            if (l > JS_SAFE || l < -JS_SAFE) {
+                sb.append('"').append(l).append('"');
+            } else {
+                sb.append(l);
+            }
+        } else if (v instanceof Number n) {
+            // DoubleAdder and other Number types: their double value, never their own toString()
+            double d = n.doubleValue();
+            sb.append(Double.isNaN(d) || Double.isInfinite(d) ? "null" : Double.toString(d));
         } else if (v instanceof Map<?, ?> m) {
             sb.append('{');
             boolean first = true;
@@ -47,6 +72,7 @@ final class Json {
                 quote(sb, String.valueOf(e.getKey()));
                 sb.append(':');
                 write(sb, e.getValue());
+                bound(sb);
             }
             sb.append('}');
         } else if (v instanceof Iterable<?> it) {
@@ -58,6 +84,7 @@ final class Json {
                 }
                 first = false;
                 write(sb, o);
+                bound(sb);
             }
             sb.append(']');
         } else {
@@ -88,6 +115,7 @@ final class Json {
             }
         }
         sb.append('"');
+        bound(sb);
     }
 
     /** Insertion-ordered map builder: {@code Json.obj("a", 1, "b", 2)}. */

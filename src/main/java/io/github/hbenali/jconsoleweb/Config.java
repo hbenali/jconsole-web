@@ -145,7 +145,7 @@ final class Config {
             throw new IllegalArgumentException("--base-path must be a plain path such as /jconsole (letters, digits, . _ ~ -)");
         }
         p = "/" + p.replaceAll("^/+|/+$", "").replaceAll("/+", "/");
-        if (p.equals("/") || p.contains("/../") || p.endsWith("/..") || p.equals("/.") || p.contains("/./")) {
+        if (p.equals("/") || p.contains("/../") || p.endsWith("/..") || p.endsWith("/.") || p.contains("/./")) {
             if (p.equals("/")) {
                 return "";
             }
@@ -311,6 +311,21 @@ final class Config {
         return c;
     }
 
+    /**
+     * A warning when passwords or tokens would cross the network in clear: a non-loopback bind with a secret-based
+     * mode and no https --public-url. Not refused, because TLS is often terminated by a proxy in front; that proxy then
+     * has to be reached over a network the operator trusts.
+     */
+    String plainTextSecretsWarning() {
+        boolean secrets = auth.equals("token") || auth.equals("basic") || auth.equals("form");
+        boolean https = publicUrl != null && publicUrl.regionMatches(true, 0, "https://", 0, 8);
+        if (!secrets || https || isLoopback(host)) {
+            return null;
+        }
+        return "--auth " + auth + " on " + host + " over plain http: passwords and tokens cross the network in clear. "
+                + "Terminate TLS in a reverse proxy and set --public-url https://...";
+    }
+
     static boolean isLoopback(String host) {
         try {
             return InetAddress.getByName(host).isLoopbackAddress();
@@ -331,6 +346,13 @@ final class Config {
         }
         if (ldapUrl != null || ldapDnTemplate != null) {
             Ldap.validate(ldapUrl, ldapDnTemplate);
+        }
+        for (String p : trustedProxies) {
+            // every mode: a trusted proxy's X-Forwarded-For picks the throttle key, in header mode also the user
+            if (Cidr.parse(p).tooWide()) {
+                throw new IllegalArgumentException("--trusted-proxy " + p + " is wider than a proxy's network (public "
+                        + "space: at most /16 for IPv4, /48 for IPv6); list the proxy's own address or network");
+            }
         }
         switch (auth) {
             case "none" -> {
@@ -354,9 +376,6 @@ final class Config {
                 if (trustedProxies.isEmpty()) {
                     throw new IllegalArgumentException("--auth header needs --trusted-proxy: without it anyone could send the header");
                 }
-                for (String p : trustedProxies) {
-                    Cidr.parse(p);
-                }
                 if (!authHeader.matches("[A-Za-z0-9-]{1,64}")) {
                     throw new IllegalArgumentException("--auth-header is not a valid header name");
                 }
@@ -370,6 +389,14 @@ final class Config {
                 }
                 if (!Oidc.secureOrLoopback(publicUrl)) {
                     throw new IllegalArgumentException("--public-url must be https (http only on localhost)");
+                }
+                String pubPath = java.net.URI.create(publicUrl).getPath();
+                pubPath = pubPath == null ? "" : pubPath.replaceAll("/+$", "");
+                if (!basePath.isEmpty() && !pubPath.endsWith(basePath)) {
+                    // the identity provider sends the browser to <public-url>/oidc/callback, which must be served here
+                    // (without a base path, a proxy may strip a prefix of the public URL: that stays allowed)
+                    throw new IllegalArgumentException("with --auth oidc and --base-path " + basePath
+                            + ", --public-url must end with it, e.g. https://host" + basePath);
                 }
                 if (allowedUsers.isEmpty() && allowedEmailDomains.isEmpty() && allowedGroups.isEmpty() && !oidcAllowAny) {
                     throw new IllegalArgumentException("oidc needs --allowed-user, --allowed-email-domain or --allowed-group "

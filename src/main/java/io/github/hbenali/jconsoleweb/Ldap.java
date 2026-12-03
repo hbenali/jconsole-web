@@ -24,6 +24,10 @@ class Ldap {
         if (url == null || template == null) {
             throw new IllegalArgumentException("--ldap-url and --ldap-dn-template go together");
         }
+        if (url.chars().anyMatch(Character::isWhitespace)) {
+            // JNDI reads a space-separated list and falls back to the next URL, which may be clear-text ldap://
+            throw new IllegalArgumentException("--ldap-url takes one URL");
+        }
         if (!url.startsWith("ldaps://") && !url.startsWith("ldap://")) {
             throw new IllegalArgumentException("--ldap-url must start with ldaps:// or ldap://");
         }
