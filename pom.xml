@@ -6,7 +6,7 @@
 
   <groupId>io.github.hbenali</groupId>
   <artifactId>jconsole-web</artifactId>
-  <version>0.4.3</version>
+  <version>0.5.0</version>
   <packaging>jar</packaging>
   <name>jconsole-web</name>
   <description>JConsole in your browser: monitor and manage JVMs over JMX from a web UI</description>

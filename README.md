@@ -40,7 +40,7 @@ Compose with Docker secrets, so the token is neither in the environment nor in `
 ```yaml
 services:
   jconsole-web:
-    image: hbenali/jconsoleweb:0.4.3
+    image: hbenali/jconsoleweb:0.5.0
     ports: ["127.0.0.1:8080:8080"]
     environment:
       JCONSOLE_WEB_TOKEN_FILE: /run/secrets/jcw_token
