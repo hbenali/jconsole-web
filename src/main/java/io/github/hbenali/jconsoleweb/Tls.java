@@ -24,8 +24,6 @@ import java.util.Base64;
 import java.util.Collection;
 import java.util.List;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
@@ -38,8 +36,8 @@ final class Tls {
     /** Larger files are not certificates or keys; refusing them keeps a wrong path from filling the heap. */
     private static final long MAX_FILE = 1024 * 1024;
     private static final Duration EXPIRY_WARNING = Duration.ofDays(30);
-    private static final Pattern PEM = Pattern.compile(
-            "-----BEGIN ([A-Z0-9 ]+)-----(.*?)-----END \\1-----", Pattern.DOTALL);
+    /** The byte order mark some editors put first; not part of the PEM text. */
+    private static final byte[] BOM = {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF};
     private static final String CONVERT = "convert it with: openssl pkcs8 -topk8 -nocrypt -in KEY.pem -out key-pkcs8.pem";
 
     private final SSLContext context;
@@ -71,6 +69,9 @@ final class Tls {
 
     /** Loads and checks the certificate chain (leaf first) and its private key; refuses with a message that never shows key material. */
     static Tls load(Path certFile, Path keyFile, Instant now) {
+        // each renegotiation a client asks for costs the server a signature: TLS 1.3 has none, and 1.2 clients do not
+        // need it (read by the JDK at the first server handshake, so set before there is one)
+        System.setProperty("jdk.tls.rejectClientInitiatedRenegotiation", "true");
         X509Certificate[] chain = readChain(certFile);
         PrivateKey key = parseKey(read("--tls-key", keyFile), chain[0].getPublicKey().getAlgorithm());
         List<String> warnings = new ArrayList<>();
@@ -145,7 +146,9 @@ final class Tls {
             if (Files.size(file) > MAX_FILE) {
                 throw new IllegalArgumentException(option + " " + file + ": larger than 1 MiB, not a PEM file");
             }
-            return Files.readString(file, StandardCharsets.US_ASCII);
+            byte[] b = Files.readAllBytes(file);
+            int from = b.length >= 3 && b[0] == BOM[0] && b[1] == BOM[1] && b[2] == BOM[2] ? 3 : 0;
+            return StandardCharsets.US_ASCII.newDecoder().decode(java.nio.ByteBuffer.wrap(b, from, b.length - from)).toString();
         } catch (java.nio.charset.CharacterCodingException e) {
             throw new IllegalArgumentException(option + " " + file + ": not a PEM text file", e);
         } catch (IOException e) {
@@ -156,15 +159,14 @@ final class Tls {
     private static X509Certificate[] readChain(Path file) {
         String text = read("--tls-cert", file);
         List<X509Certificate> out = new ArrayList<>();
-        Matcher m = PEM.matcher(text);
         try {
             CertificateFactory cf = CertificateFactory.getInstance("X.509");
-            while (m.find()) {
-                if (!m.group(1).equals("CERTIFICATE")) {
+            for (Pem m : blocks(text)) {
+                if (!m.type().equals("CERTIFICATE")) {
                     continue; // e.g. a key in a combined file: ignored here, never echoed
                 }
                 Collection<? extends Certificate> certs =
-                        cf.generateCertificates(new ByteArrayInputStream(Base64.getMimeDecoder().decode(m.group(2))));
+                        cf.generateCertificates(new ByteArrayInputStream(Base64.getMimeDecoder().decode(m.body())));
                 for (Certificate c : certs) {
                     out.add((X509Certificate) c);
                 }
@@ -181,12 +183,11 @@ final class Tls {
 
     /** An unencrypted PKCS#8 PEM key of the given algorithm (RSA, EC, EdDSA/Ed25519...); other forms get a fix-it message. */
     static PrivateKey parseKey(String text, String algorithm) {
-        Matcher m = PEM.matcher(text);
-        while (m.find()) {
-            switch (m.group(1)) {
+        for (Pem m : blocks(text)) {
+            switch (m.type()) {
                 case "PRIVATE KEY" -> {
                     try {
-                        byte[] der = Base64.getMimeDecoder().decode(m.group(2));
+                        byte[] der = Base64.getMimeDecoder().decode(m.body());
                         return KeyFactory.getInstance(algorithm).generatePrivate(new PKCS8EncodedKeySpec(der));
                     } catch (GeneralSecurityException | IllegalArgumentException e) {
                         // most often a key of another type than the certificate's
@@ -197,17 +198,49 @@ final class Tls {
                 case "ENCRYPTED PRIVATE KEY" -> throw new IllegalArgumentException("--tls-key is encrypted (a passphrase"
                         + " cannot be given); " + CONVERT + " and keep that file readable by this user only");
                 case "RSA PRIVATE KEY" -> throw new IllegalArgumentException("--tls-key is a PKCS#1 RSA key"
-                        + " (BEGIN RSA PRIVATE KEY" + legacyEncrypted(m.group(2)) + "); PKCS#8 (BEGIN PRIVATE KEY) is needed: "
+                        + " (BEGIN RSA PRIVATE KEY" + legacyEncrypted(m.body()) + "); PKCS#8 (BEGIN PRIVATE KEY) is needed: "
                         + CONVERT);
                 case "EC PRIVATE KEY" -> throw new IllegalArgumentException("--tls-key is a SEC1 EC key"
-                        + " (BEGIN EC PRIVATE KEY" + legacyEncrypted(m.group(2)) + "); PKCS#8 (BEGIN PRIVATE KEY) is needed: "
+                        + " (BEGIN EC PRIVATE KEY" + legacyEncrypted(m.body()) + "); PKCS#8 (BEGIN PRIVATE KEY) is needed: "
                         + CONVERT);
                 case "OPENSSH PRIVATE KEY", "DSA PRIVATE KEY" -> throw new IllegalArgumentException("--tls-key: "
-                        + m.group(1) + " is not supported; use an RSA, EC or Ed25519 key in PKCS#8 form (BEGIN PRIVATE KEY)");
+                        + m.type() + " is not supported; use an RSA, EC or Ed25519 key in PKCS#8 form (BEGIN PRIVATE KEY)");
                 default -> { } // EC PARAMETERS, CERTIFICATE...: skip
             }
         }
         throw new IllegalArgumentException("--tls-key: no private key found (expected PEM -----BEGIN PRIVATE KEY-----)");
+    }
+
+    /** One PEM block: the word(s) after BEGIN, and the lines between BEGIN and END. */
+    record Pem(String type, String body) {}
+
+    /**
+     * The PEM blocks of a text, line by line (linear, whatever the file holds): a BEGIN line opens a block, the END line
+     * with the same type closes it; text outside blocks, and a block never closed, are skipped.
+     */
+    static List<Pem> blocks(String pem) {
+        String text = pem.replace('\r', '\n'); // CRLF and old CR-only files alike (blank lines do not matter)
+        List<Pem> out = new ArrayList<>();
+        String type = null;
+        StringBuilder body = new StringBuilder();
+        int i = 0;
+        while (i <= text.length()) {
+            int nl = text.indexOf('\n', i);
+            int end = nl < 0 ? text.length() : nl;
+            String line = text.substring(i, end).strip();
+            i = end + 1;
+            if (line.startsWith("-----BEGIN ") && line.endsWith("-----") && line.length() > 16
+                    && line.substring(11, line.length() - 5).matches("[A-Z0-9 ]{1,40}")) {
+                type = line.substring(11, line.length() - 5);
+                body.setLength(0);
+            } else if (type != null && line.equals("-----END " + type + "-----")) {
+                out.add(new Pem(type, body.toString()));
+                type = null;
+            } else if (type != null) {
+                body.append(line).append('\n');
+            }
+        }
+        return out;
     }
 
     /** OpenSSL's old encrypted form keeps the traditional header and adds Proc-Type: 4,ENCRYPTED. */

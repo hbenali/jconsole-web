@@ -51,6 +51,9 @@ final class ThreadCompare {
     static final long MAX_REQUEST_MS = 25_000;
     /** The limit above; tests lower it. */
     static volatile long maxRequestMs = MAX_REQUEST_MS;
+    /** No answer to one sample for this long (within the request budget): the JVM is stuck, not slow. */
+    static final long STUCK_AFTER_MS = 20_000;
+    static volatile long stuckAfterMs = STUCK_AFTER_MS;
 
     private static final ObjectName THREADING = name();
 
@@ -92,8 +95,16 @@ final class ThreadCompare {
         throw new IllegalArgumentException(name + ": a whole number from " + min + " to " + max);
     }
 
-    private static String cap(String s, int max) {
-        return s == null || s.length() <= max ? s : s.substring(0, max - 1) + "…";
+    /** At most {@code max} characters, a cut one ending in an ellipsis; a surrogate pair is never split. */
+    static String cap(String s, int max) {
+        if (s == null || s.length() <= max) {
+            return s;
+        }
+        int end = max - 1;
+        if (Character.isHighSurrogate(s.charAt(end - 1))) {
+            end--;
+        }
+        return s.substring(0, end) + "…";
     }
 
     /** One thread, bounded: at most {@link #MAX_DEPTH} frames, the top one always, the rest while the budget lasts. */
@@ -168,10 +179,10 @@ final class ThreadCompare {
 
     /**
      * Takes {@code count} samples {@code intervalMs} apart (from the start of one to the start of the next). Each one is
-     * a bounded call ({@code stuck} drops the connection when it hangs), and the whole run ends within
-     * {@link #maxRequestMs}: it holds an HTTP worker all along.
+     * a bounded call to {@code target} ({@code stuck} drops the connection when it hangs), and the whole run ends within
+     * {@link #maxRequestMs} (or is a 504): it holds an HTTP worker all along.
      */
-    static List<Sample> take(MBeanServerConnection c, int count, long intervalMs, Runnable stuck)
+    static List<Sample> take(MBeanServerConnection c, String target, int count, long intervalMs, Runnable stuck)
             throws IOException, Targets.TargetException {
         boolean self = c == ManagementFactory.getPlatformMBeanServer();
         long start = System.nanoTime();
@@ -189,12 +200,30 @@ final class ThreadCompare {
             }
             long left = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
             if (left <= 0) {
-                throw new IOException("the JVM answered too slowly for " + count + " samples");
+                throw tooSlow(count);
             }
-            out.add(JmxCalls.bounded(() -> sample(c, self ? Thread.currentThread().getId() : -1),
-                    Math.min(JmxCalls.callTimeoutMs, left), stuck));
+            // a call cut short by this request's time limit says nothing about the JVM: it answers, only slowly, so its
+            // connection (and every user's live view on it) stays. A call that had the stuck limit (20 s, within the
+            // 25 s budget) and still no answer is stuck: dropping the connection frees the JVM's call slots
+            long limit = Math.min(JmxCalls.callTimeoutMs, left);
+            boolean cutByRequest = limit < Math.min(JmxCalls.callTimeoutMs, stuckAfterMs);
+            java.util.concurrent.atomic.AtomicBoolean outOfTime = new java.util.concurrent.atomic.AtomicBoolean();
+            try {
+                out.add(JmxCalls.bounded(target, () -> sample(c, self ? Thread.currentThread().getId() : -1),
+                        limit, cutByRequest ? () -> outOfTime.set(true) : stuck));
+            } catch (IOException e) {
+                if (outOfTime.get()) {
+                    throw tooSlow(count);
+                }
+                throw e;
+            }
         }
         return out;
+    }
+
+    private static Targets.TargetException tooSlow(int count) {
+        return new Targets.TargetException(504, "the JVM answers too slowly for " + count + " samples within "
+                + maxRequestMs / 1000 + " s; try fewer samples or a shorter interval", null);
     }
 
     private static boolean busy(String state) {

@@ -11,6 +11,12 @@
   const MAX_FORMAT = 1024 * 1024;
   const MAX_TABLE_ROWS = 500;
   const MAX_TABLE_COLS = 50;
+  /** Deeper nesting is not indented further: indentation would grow with the square of the depth. */
+  const MAX_INDENT = 32;
+  /** Only the start of a value is searched for stack-trace lines. */
+  const SCAN = 64 * 1024;
+  /** A layout this much larger than the value is not worth it (the raw text is shown instead). */
+  const outputLimit = (s) => 4 * s.length + 65536;
   /** The marker Values.java appends when the server cut a long string. */
   const CUT_MARKER = '... (truncated)';
 
@@ -31,7 +37,8 @@
   function prettyJson(s) {
     const t = s.trim();
     let out = '', depth = 0, inStr = false, esc = false;
-    const nl = () => '\n' + '  '.repeat(depth);
+    const limit = outputLimit(t);
+    const nl = () => '\n' + '  '.repeat(Math.max(0, Math.min(depth, MAX_INDENT)));
     for (let i = 0; i < t.length; i++) {
       const c = t[i];
       if (inStr) {
@@ -50,10 +57,11 @@
         if (t[j] === close) { out += c + close; i = j; continue; } // {} and [] stay on one line
         depth++;
         out += c + nl();
+        if (out.length > limit) return null;
         continue;
       }
-      if (c === '}' || c === ']') { depth--; out += nl() + c; continue; }
-      if (c === ',') { out += ',' + nl(); continue; }
+      if (c === '}' || c === ']') { depth--; out += nl() + c; if (out.length > limit) return null; continue; }
+      if (c === ',') { out += ',' + nl(); if (out.length > limit) return null; continue; }
       if (c === ':') { out += ': '; continue; }
       out += c;
     }
@@ -123,9 +131,12 @@
     const tokens = xmlTokens(s.trim());
     if (!tokens) return null;
     const lines = [];
-    let depth = 0;
+    let depth = 0, size = 0;
+    const limit = outputLimit(s);
     for (let k = 0; k < tokens.length; k++) {
-      const t = tokens[k], ind = '  '.repeat(depth);
+      if (size > limit) return null;
+      size += (lines.length ? lines[lines.length - 1].length + 1 : 0);
+      const t = tokens[k], ind = '  '.repeat(Math.min(depth, MAX_INDENT));
       if (t.type === 'open') {
         const a = tokens[k + 1], b = tokens[k + 2];
         if (a && a.type === 'text' && b && b.type === 'close' && a.v.length <= 80 && !a.v.includes('\n')) {
@@ -138,7 +149,7 @@
         depth++;
       } else if (t.type === 'close') {
         depth = Math.max(0, depth - 1);
-        lines.push('  '.repeat(depth) + t.v);
+        lines.push('  '.repeat(Math.min(depth, MAX_INDENT)) + t.v);
       } else {
         lines.push(ind + t.v);
       }
@@ -249,9 +260,23 @@
     return out;
   }
 
+  /**
+   * Two "at frame(...)" lines, or an exception line followed by one. Line by line over the start of the value: a regex
+   * with \s over the whole text backtracks across newlines (seconds on a value of blank lines).
+   */
   function isStackTrace(s) {
-    return /^\s*(Exception in thread .*|[\w$.]+(Exception|Error|Throwable)\b.*)\n(\s+at \S+\(.*\)\n?)+/m.test(s)
-      || (s.match(/^\s+at [\w$.<>]+\(.*\)$/gm) || []).length >= 2;
+    const lines = (s.length > SCAN ? s.slice(0, SCAN) : s).split('\n');
+    const at = (l) => /^[ \t]+at [\w$.<>/@:-]+\([^()]*\)\r?$/.test(l);
+    let frames = 0;
+    for (let i = 0; i < lines.length; i++) {
+      if (at(lines[i])) {
+        if (++frames >= 2) return true;
+      } else if (i + 1 < lines.length && at(lines[i + 1])
+          && /^[ \t]*(Exception in thread |(Caused by: )?[\w$.]{1,300}(Exception|Error|Throwable)\b)/.test(lines[i].slice(0, 400))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   function isYaml(s) {
@@ -296,11 +321,12 @@
   function format(s, kind) {
     if (typeof s !== 'string' || s.length > MAX_FORMAT) return null;
     switch (kind) {
-      case 'json': return { text: prettyJson(s) };
+      case 'json': { const j = prettyJson(s); return j === null ? null : { text: j }; }
       case 'xml': { const x = prettyXml(s); return x === null ? null : { text: x }; }
       case 'jwt': {
         const p = jwtParts(s);
-        return p && { text: 'header:\n' + prettyJson(p.header) + '\n\npayload:\n' + prettyJson(p.payload), note: 'decoded, signature not verified' };
+        return p && { text: 'header:\n' + (prettyJson(p.header) || p.header) + '\n\npayload:\n' + (prettyJson(p.payload) || p.payload),
+          note: 'decoded, signature not verified' };
       }
       case 'base64': { const d = b64decode(s.trim(), false); return d === null ? null : { text: d, note: 'decoded from Base64' }; }
       case 'properties': {

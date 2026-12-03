@@ -156,8 +156,11 @@ class ThreadCompareServerTest {
         for (int i = 1; i < hot.size(); i++) {
             assertTrue(((Number) hot.get(i - 1).get("cpuMs")).longValue() >= ((Number) hot.get(i).get("cpuMs")).longValue());
         }
+        // other jmx-call threads (idle, or left by earlier tests) may show; the one taking the sample may not
         for (Map<String, Object> th : list(samples.get(0).get("threads"))) {
-            assertTrue(!((String) th.get("name")).equals("jmx-call"), "the sampling thread itself is left out");
+            for (Object frame : (List<?>) th.get("frames")) {
+                assertTrue(!String.valueOf(frame).contains("ThreadCompare.sample"), "the sampling thread itself is left out: " + th);
+            }
         }
     }
 

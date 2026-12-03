@@ -203,11 +203,13 @@ final class Auth {
 
     /**
      * GET /metrics: only {@code Authorization: Bearer <metrics token>}, in every mode (no session, no Basic, no UI
-     * token). A wrong token counts against the client address like a failed sign-in and is audited; a request without
+     * token). A wrong token counts against the client address (apart from sign-ins) and is audited; a request without
      * a bearer token is refused without counting (a scraper missing its configuration is not guessing).
      */
     boolean metricsBearerOk(String authorization, String client) throws AuthException {
-        if (throttle.blocked(ipKey(client))) {
+        // its own count: a scraper with a stale token must not lock UI sign-ins from its address, nor the other way round
+        String key = "metrics:" + throttleAddress(client);
+        if (throttle.blocked(key)) {
             throw new AuthException(429, "too many failed attempts, wait a minute");
         }
         if (metricsDigest == null || authorization == null || !authorization.regionMatches(true, 0, "Bearer ", 0, 7)) {
@@ -216,7 +218,7 @@ final class Auth {
         if (MessageDigest.isEqual(sha256(authorization.substring(7).strip()), metricsDigest)) {
             return true;
         }
-        throttle.fail(ipKey(client));
+        throttle.fail(key);
         Audit.event("login-failed", "-", client, "mode=metrics");
         return false;
     }

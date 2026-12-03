@@ -417,6 +417,11 @@ final class Config {
                     + " / " + envName("tls-key") + ") or neither");
         }
         if (tlsCert != null) {
+            if (publicUrl != null && !publicUrl.regionMatches(true, 0, "https://", 0, 8)) {
+                // the origin check and OIDC redirect would trust plain http for this host and port
+                throw new IllegalArgumentException("--public-url must be https:// with --tls-cert: the server only "
+                        + "speaks https");
+            }
             tls = Tls.load(Path.of(tlsCert), Path.of(tlsKey), java.time.Instant.now());
         }
         if (metricsToken != null && metricsToken.equals(token)) {

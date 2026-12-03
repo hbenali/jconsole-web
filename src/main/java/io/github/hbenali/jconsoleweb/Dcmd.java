@@ -72,6 +72,31 @@ final class Dcmd {
         }
     }
 
+    /**
+     * The MBean operation HotSpot names a command after (VM.native_memory is vmNativeMemory,
+     * Compiler.CodeHeap_Analytics is compilerCodeHeapAnalytics): the first part in lower case, then each part after a
+     * '.' or '_' starting in upper case. The JVM supplies both names, so a command whose operation is not its own is
+     * left out: otherwise a JVM could offer any operation under a safe name.
+     */
+    static String operationFor(String name) {
+        StringBuilder sb = new StringBuilder();
+        boolean first = true;
+        boolean upper = false;
+        for (int i = 0; i < name.length(); i++) {
+            char ch = name.charAt(i);
+            if (ch == '.' || ch == '_') {
+                first = false;
+                upper = true;
+            } else if (upper) {
+                sb.append(Character.toUpperCase(ch));
+                upper = false;
+            } else {
+                sb.append(first ? Character.toLowerCase(ch) : ch);
+            }
+        }
+        return sb.toString();
+    }
+
     static boolean isSafe(String name) {
         return SAFE.containsKey(name);
     }
@@ -87,6 +112,9 @@ final class Dcmd {
             Object name = d == null ? null : d.getFieldValue("dcmd.name");
             if (!(name instanceof String n) || !validName(n) || Boolean.FALSE.equals(d.getFieldValue("dcmd.enabled"))) {
                 continue; // not a command, or one this JVM has switched off
+            }
+            if (!op.getName().equals(operationFor(n))) {
+                continue; // an operation offered under another command's name: never what HotSpot does
             }
             Object desc = d.getFieldValue("dcmd.description");
             boolean args = op.getSignature().length == 1 && String[].class.getName().equals(op.getSignature()[0].getType());

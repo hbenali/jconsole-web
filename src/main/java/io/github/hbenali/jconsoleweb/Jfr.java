@@ -109,6 +109,11 @@ final class Jfr {
         long id = r.newRecording();
         try {
             r.setPredefinedConfiguration(id, configuration);
+            // environment variables hold secrets (this server's own token and passwords when it records itself, the
+            // target's credentials otherwise) and a recording is a file that travels: leave them out
+            Map<String, String> settings = new LinkedHashMap<>(r.getRecordingSettings(id));
+            settings.put("jdk.InitialEnvironmentVariable#enabled", "false");
+            r.setRecordingSettings(id, settings);
             Map<String, String> options = new LinkedHashMap<>();
             options.put("name", name);
             options.put("disk", "true");
@@ -172,8 +177,10 @@ final class Jfr {
         private int calls;
 
         private final Runnable onStuck;
+        private final String target;
 
-        private Download(FlightRecorderMXBean r, long id, long source, long stream, Runnable onStuck) {
+        private Download(FlightRecorderMXBean r, String target, long id, long source, long stream, Runnable onStuck) {
+            this.target = target;
             this.r = r;
             this.id = id;
             this.source = source;
@@ -190,7 +197,7 @@ final class Jfr {
             // a call cut short by the download's deadline says nothing about the JVM: do not drop the connection then
             Runnable ifStuck = left >= JmxCalls.callTimeoutMs ? onStuck : () -> { };
             try {
-                return JmxCalls.bounded(c, Math.min(JmxCalls.callTimeoutMs, left), ifStuck);
+                return JmxCalls.bounded(target, c, Math.min(JmxCalls.callTimeoutMs, left), ifStuck);
             } catch (Targets.TargetException e) {
                 throw new IOException(e.getMessage(), e);
             }
@@ -199,7 +206,7 @@ final class Jfr {
         /** Cleanup has its own time budget: it must also run after the download's deadline. */
         private void cleanup(JmxCalls.IoCall<Void> c) {
             try {
-                JmxCalls.bounded(c, JmxCalls.callTimeoutMs, onStuck);
+                JmxCalls.bounded(target, c, JmxCalls.callTimeoutMs, onStuck);
             } catch (IOException | Targets.TargetException | RuntimeException gone) {
                 // already closed, or the connection is gone: nothing left to free from here
             }
@@ -250,9 +257,9 @@ final class Jfr {
     }
 
     /** Starts a download; see {@link Download}. Unknown recording 404, not started or closed 409, too large 413. */
-    static Download open(MBeanServerConnection c, long id, Runnable onStuck) throws IOException, Targets.TargetException {
-        FlightRecorderMXBean r = JmxCalls.bounded(() -> require(c), onStuck);
-        RecordingInfo ri = JmxCalls.bounded(() -> find(r, id), onStuck);
+    static Download open(MBeanServerConnection c, String target, long id, Runnable onStuck) throws IOException, Targets.TargetException {
+        FlightRecorderMXBean r = JmxCalls.bounded(target, () -> require(c), onStuck);
+        RecordingInfo ri = JmxCalls.bounded(target, () -> find(r, id), onStuck);
         String state = ri.getState();
         if (!"RUNNING".equals(state) && !"STOPPED".equals(state)) {
             throw new Targets.TargetException(409, "the recording has no data yet (" + state + ")", null);
@@ -262,17 +269,17 @@ final class Jfr {
         }
         long source;
         try {
-            source = "RUNNING".equals(state) ? JmxCalls.bounded(() -> r.cloneRecording(id, true), onStuck) : id;
+            source = "RUNNING".equals(state) ? JmxCalls.bounded(target, () -> r.cloneRecording(id, true), onStuck) : id;
         } catch (IOException e) {
             throw new Targets.TargetException(502, "the JVM could not copy the recording: " + Targets.rootMessage(e), e);
         }
         long stream;
         try {
-            stream = JmxCalls.bounded(() -> r.openStream(source, Map.of("blockSize", String.valueOf(BLOCK))), onStuck);
+            stream = JmxCalls.bounded(target, () -> r.openStream(source, Map.of("blockSize", String.valueOf(BLOCK))), onStuck);
         } catch (IOException | RuntimeException e) {
             if (source != id) {
                 try {
-                    JmxCalls.bounded(() -> {
+                    JmxCalls.bounded(target, () -> {
                         closeQuietly(r, source);
                         return null;
                     }, onStuck);
@@ -282,7 +289,7 @@ final class Jfr {
             }
             throw new Targets.TargetException(502, "the JVM could not open the recording: " + Targets.rootMessage(e), e);
         }
-        Download d = new Download(r, id, source, stream, onStuck);
+        Download d = new Download(r, target, id, source, stream, onStuck);
         try {
             d.first = d.next();
             if (d.first == null) {

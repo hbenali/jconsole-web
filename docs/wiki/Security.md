@@ -27,8 +27,10 @@ forms are refused with the conversion command (`openssl pkcs8 -topk8 -nocrypt -i
 the key must match the certificate (sign/verify of a random nonce) and the certificate must be valid now; expiry within
 30 days and a key file readable by group or others are warned about. With TLS on, cookies are `Secure` and `__Host-`,
 responses carry `Strict-Transport-Security: max-age=31536000` (no `includeSubDomains`/`preload`: sibling hosts are not
-ours to pin), and a state-changing request needs an `https://` Origin. The files are read once; restart after renewing.
-`/healthz` is served over the same TLS port.
+ours to pin), and a state-changing request needs an `https://` Origin; a `--public-url` must then be `https://` too.
+Client-initiated renegotiation is refused. The files are read once; restart after renewing (the expiry is checked
+only at start). `/healthz` is served over the same TLS port. Built-in TLS does not make a buffering proxy pointless on
+an exposed port: a request (and a TLS handshake) must arrive within 10 s, but a slow client can hold a worker that long.
 
 ### Behind a reverse proxy
 
@@ -86,9 +88,11 @@ copies a running recording, so it must come from the page itself: the browser's 
 `same-origin` (or `none`), and a request without that header needs a bearer token (scripts:
 `curl -H "Authorization: Bearer $TOKEN" .../api/vms/ID/jfr/REC/download`). At most two downloads run at a time, one
 takes at most 15 minutes, each call to the JVM's recorder at most a minute (a JVM that stops answering is
-disconnected and reconnected on the next request; at most 32 such calls wait at once, more get a 503), recordings over 4 GiB are refused, and a download that breaks off is a broken transfer,
+disconnected and reconnected on the next request; at most 8 calls run per JVM and 64 in all, stuck ones included, more get a 503), recordings over 4 GiB are refused, and a download that breaks off is a broken transfer,
 never a short file that looks complete. A recording started from the page always has a size limit (1-2048 MiB, default 250) and runs
-at most a day, with the JVM's predefined `default` or `profile` settings only.
+at most a day, with the JVM's predefined `default` or `profile` settings only, and without the environment-variable
+events (`jdk.InitialEnvironmentVariable`): environment variables hold secrets, this server's own `JCONSOLE_WEB_*` ones
+when it records itself. Other events still carry JVM arguments and system properties, so pass secrets through files.
 
 ### Diagnostic commands
 
@@ -107,7 +111,8 @@ The Diagnostics tab runs HotSpot diagnostic commands (what `jcmd` runs) through 
 
 Running a read-only command is a POST too, so it gets the same cross-site protection as a write (same origin, JSON
 only). Each run is audited (`event=dcmd` for the read-only ones, `event=write` for the others, `write-denied` for
-refusals) with the command and the number of options, never their values. At most four commands run at once on the
+refusals) with the command, its MBean operation and the number of options, never their values; a command offered
+under another command's operation name (HotSpot always names one after the other) is not shown or run. At most four commands run at once on the
 whole server (429 beyond), each call is bounded like the Flight Recorder ones (a JVM that stops answering is
 disconnected), and the output is cut at 2 MiB.
 
@@ -124,15 +129,18 @@ When on:
 - only `Authorization: Bearer <metrics token>` opens it, compared in constant time, whatever `--auth` is. A session
   cookie, Basic credentials or the UI token are refused, so a page open in a signed-in browser can neither read it nor
   be used against it, and the metrics token opens nothing else. The two tokens must differ (checked at start);
-- a wrong token is audited (`event=login-failed mode=metrics`) and counts against the client address in the same
-  limiter as sign-ins (10 a minute, then 429). A missing token is a plain 401 and is not counted. Successful scrapes are
+- a wrong token is audited (`event=login-failed mode=metrics`) and counts against the client address (10 a minute,
+  then 429), apart from sign-ins: a scraper with a stale token does not lock UI sign-ins from its host, nor the other
+  way round. Clients sharing an address (behind a NAT, or a proxy not listed in `--trusted-proxy`) can still lock the
+  scraper out with wrong tokens. A missing token is a plain 401 and is not counted. Successful scrapes are
   not logged;
 - the Host check applies as for every page: on a loopback bind or with `--allowed-host`, Prometheus must use a listed
   host name in its target;
 - it covers this JVM and the `--target` JVMs only, never browser-added or local attach JVMs; names and values of pools
   and collectors come from those JVMs and are capped (64 each, 128 characters, escaped) along with the whole output
   (10,000 series, 4 MiB); a JVM gets 8 s per scrape, and one that hangs is disconnected, shown as `jvm_up 0` and not
-  called again while its call is stuck. Results are cached for 5 s and only one collection runs at a time.
+  called again while its call is stuck. Scrapes use calls of their own, apart from the page's, so neither can crowd
+  out the other. Results are cached for 5 s and only one collection runs at a time.
 
 Metrics reveal heap sizes, thread counts and target names; treat the token like any other monitoring credential.
 

@@ -116,6 +116,12 @@ final class Prometheus {
     private volatile byte[] cached;
     private volatile long cachedAt;
 
+    /**
+     * Calls for scrapes only: a full scrape plus as many calls again stuck on JVMs that stopped answering. UI features
+     * use {@link JmxCalls#SHARED}, so neither can starve the other.
+     */
+    private final JmxCalls calls = new JmxCalls("metrics-call", 2 * PARALLEL);
+
     Prometheus(Config cfg, Targets targets) {
         this.targets = targets;
         Set<String> used = new HashSet<>();
@@ -211,7 +217,7 @@ final class Prometheus {
         AtomicReference<Targets.Conn> conn = new AtomicReference<>();
         AtomicBoolean stuck = new AtomicBoolean();
         try {
-            List<Sample> out = JmxCalls.bounded(() -> {
+            List<Sample> out = calls.call(s.id(), () -> {
                 try {
                     Targets.Conn c = targets.get(s.id());
                     conn.set(c);

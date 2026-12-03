@@ -788,7 +788,7 @@ final class WebServer {
             throw new Targets.TargetException(429, "too many thread dump comparisons at once; try again in a few seconds", null);
         }
         try {
-            json(ex, 200, ThreadCompare.toJson(ThreadCompare.take(c.mbs, count, interval, () -> targets.drop(id, c))));
+            json(ex, 200, ThreadCompare.toJson(ThreadCompare.take(c.mbs, id, count, interval, () -> targets.drop(id, c))));
         } finally {
             threadSamplers.release();
         }
@@ -816,7 +816,7 @@ final class WebServer {
         String vm = seg[1];
         Runnable stuck = () -> targets.drop(vm, c); // a JVM that stopped answering: the next request reconnects
         if (get && seg.length == 3) {
-            Map<String, Object> out = new LinkedHashMap<>(JmxCalls.bounded(() -> Jfr.list(c.mbs), stuck));
+            Map<String, Object> out = new LinkedHashMap<>(JmxCalls.bounded(vm, () -> Jfr.list(c.mbs), stuck));
             // what --allow-operation permits here, so the page shows only the controls that will work
             out.put("allowed", Json.obj("start", policy.mayInvoke(Jfr.NAME, "startRecording"),
                     "stop", policy.mayInvoke(Jfr.NAME, "stopRecording"), "close", policy.mayInvoke(Jfr.NAME, "closeRecording"),
@@ -848,7 +848,7 @@ final class WebServer {
             long maxMb = longIn(b, "maxSizeMb", Jfr.DEFAULT_MAX_MB);
             long rid;
             try {
-                rid = JmxCalls.bounded(() -> Jfr.start(c.mbs, name, config, duration, maxMb), stuck); // validates first
+                rid = JmxCalls.bounded(vm, () -> Jfr.start(c.mbs, name, config, duration, maxMb), stuck); // validates first
             } catch (IOException e) {
                 // timed out or cut off: the JVM may have started the recording all the same (it shows in the list)
                 audit(ex, who, "write", "vm=" + vm + " action=jfr-start outcome=unknown reason=" + Targets.rootMessage(e));
@@ -864,7 +864,7 @@ final class WebServer {
         }
         long rid = longIn(b, "id", -1);
         audit(ex, who, "write", "vm=" + vm + " action=jfr-" + action + " recording=" + rid);
-        JmxCalls.bounded(() -> {
+        JmxCalls.bounded(vm, () -> {
             if (action.equals("stop")) {
                 Jfr.stop(c.mbs, rid);
             } else {
@@ -884,7 +884,7 @@ final class WebServer {
     private void dcmd(HttpExchange ex, boolean post, Targets.Conn c, String vm, Principal who) throws Exception {
         Runnable stuck = () -> targets.drop(vm, c); // a JVM that stopped answering: the next request reconnects
         if (!post) {
-            List<Dcmd.Command> cmds = JmxCalls.bounded(() -> Dcmd.list(c.mbs), stuck);
+            List<Dcmd.Command> cmds = JmxCalls.bounded(vm, () -> Dcmd.list(c.mbs), stuck);
             List<Object> out = new java.util.ArrayList<>();
             for (Dcmd.Command cmd : cmds) {
                 out.add(Json.obj("name", cmd.name(), "operation", cmd.operation(), "description", cmd.description(),
@@ -913,7 +913,7 @@ final class WebServer {
                 throw new Targets.TargetException(403, denied, null);
             }
         }
-        Dcmd.Command cmd = Dcmd.find(JmxCalls.bounded(() -> Dcmd.list(c.mbs), stuck), name);
+        Dcmd.Command cmd = Dcmd.find(JmxCalls.bounded(vm, () -> Dcmd.list(c.mbs), stuck), name);
         if (cmd == null) {
             throw new Targets.TargetException(404, "this JVM has no diagnostic command " + name, null);
         }
@@ -926,9 +926,21 @@ final class WebServer {
         }
         try {
             // the command and how many options, never their values (VM.set_flag and the like carry written values)
-            audit(ex, who, cmd.safe() ? "dcmd" : "write", "vm=" + vm + " action=dcmd command=" + cmd.name() + " arguments=" + args.length);
+            audit(ex, who, cmd.safe() ? "dcmd" : "write", "vm=" + vm + " action=dcmd command=" + cmd.name() + " operation=" + cmd.operation()
+                    + " arguments=" + args.length);
             long t0 = System.nanoTime();
-            Dcmd.Output o = JmxCalls.bounded(() -> Dcmd.run(c.mbs, cmd, args), stuck);
+            Dcmd.Output o;
+            try {
+                o = JmxCalls.bounded(vm, () -> Dcmd.run(c.mbs, cmd, args), stuck);
+            } catch (IOException e) {
+                if (!cmd.safe()) {
+                    // timed out or cut off: the JVM may have run it all the same
+                    audit(ex, who, "write", "vm=" + vm + " action=dcmd command=" + cmd.name() + " operation=" + cmd.operation()
+                            + " outcome=unknown reason="
+                            + Targets.rootMessage(e));
+                }
+                throw e;
+            }
             json(ex, 200, Json.obj("output", o.text(), "truncated", o.truncated(),
                     "elapsedMs", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0)));
         } finally {
@@ -977,7 +989,7 @@ final class WebServer {
         if (!jfrDownloads.tryAcquire()) {
             throw new Targets.TargetException(429, "too many recording downloads at once", null);
         }
-        try (Jfr.Download d = Jfr.open(c.mbs, rid, () -> targets.drop(vm, c))) {
+        try (Jfr.Download d = Jfr.open(c.mbs, vm, rid, () -> targets.drop(vm, c))) {
             audit(ex, who, "jfr-download", "vm=" + vm + " recording=" + rid);
             ex.getResponseHeaders().set("Content-Type", "application/octet-stream");
             ex.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"" + vm + "-" + rid + ".jfr\"");

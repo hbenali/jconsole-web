@@ -190,7 +190,9 @@ class ThreadCompareHostileTest {
         hang = true;
         long t0 = System.nanoTime();
         HttpResponse<String> r = samples(); // a java.net.http.HttpTimeoutException after 20 s: no request limit
-        assertEquals(502, r.statusCode(), r.body());
+        // out of request time, not a stuck call: 504, and the connection everyone's live view uses stays
+        assertEquals(504, r.statusCode(), r.body());
         assertTrue(TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - t0) < 10);
+        assertTrue(targets.isOpen("t0"), "only a call past the full call limit drops the connection");
     }
 }

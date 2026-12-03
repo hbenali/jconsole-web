@@ -642,7 +642,9 @@
   let dcmdList = [];
 
   async function loadDcmd() {
+    const vm = state.vm;
     const d = await api(vmPath('dcmd'));
+    if (vm !== state.vm) return; // another JVM was picked meanwhile
     const sel = $('dcmdCmd'), keep = sel.value;
     // safe ones for everyone; the others only when this user may run them here (the server checks again)
     dcmdList = d.commands.filter((c) => c.safe || c.allowed);
@@ -675,20 +677,21 @@
     const args = c.safe ? (c.choices.length ? $('dcmdChoice').value : '') : $('dcmdArgs').value;
     $('dcmdRun').disabled = true;
     $('dcmdMsg').textContent = 'Running ' + c.name + '…';
-    const t0 = performance.now();
+    const t0 = performance.now(), vm = state.vm;
     let ok = true, text;
     try {
       const r = await api(vmPath('dcmd'), { method: 'POST', body: { command: c.name, arguments: args } });
       text = r.output;
     } catch (e) { ok = false; text = e.message; }
-    const ms = Math.round(performance.now() - t0);
+    $('dcmdRun').disabled = false;
     $('dcmdMsg').textContent = '';
+    if (vm !== state.vm) return; // the output of the JVM shown before: never under another one's name
+    const ms = Math.round(performance.now() - t0);
     clear($('dcmdHead'));
     $('dcmdHead').append(el('span', { class: ok ? 'res-ok' : 'res-err', text: ok ? '✓ ' + c.name : '✗ ' + c.name + ' failed' }), ' ',
       el('span', { class: 'muted', text: ms + ' ms · ' + new Date().toLocaleTimeString() }));
     $('dcmdOut').textContent = text;
     $('dcmdResult').hidden = false;
-    $('dcmdRun').disabled = false;
   }
 
   // ---- Flight Recorder ----------------------------------------------------
@@ -871,8 +874,11 @@
     const o = opts || {};
     const raw = String(text);
     const cut = raw.endsWith(JcwFormats.CUT_MARKER);
-    const kind = JcwFormats.detect(raw);
-    const fmt = kind.kind === 'text' ? null : JcwFormats.format(raw, kind.kind);
+    let kind = { kind: 'text', label: 'text' }, fmt = null;
+    try {
+      kind = JcwFormats.detect(raw);
+      fmt = kind.kind === 'text' ? null : JcwFormats.format(raw, kind.kind);
+    } catch (_) { kind = { kind: 'text', label: 'text' }; fmt = null; } // one odd value never breaks the view
     let showFormatted = !!fmt;
     const body = el('div', { class: 'vbox-body' });
     const head = el('div', { class: 'vbox-head' });
@@ -918,6 +924,10 @@
     return box;
   }
 
+  function detectSafe(v) {
+    try { return JcwFormats.detect(v).kind; } catch (_) { return 'text'; }
+  }
+
   function renderValue(v, label) {
     if (v !== null && typeof v === 'object') {
       const n = Array.isArray(v) ? v.length : Object.keys(v).length;
@@ -928,7 +938,7 @@
       if (n <= 6) det.open = true;
       return det;
     }
-    if (typeof v === 'string' && (v.length > LONG_TEXT || v.includes('\n') || JcwFormats.detect(v).kind !== 'text')) {
+    if (typeof v === 'string' && (v.length > LONG_TEXT || v.includes('\n') || detectSafe(v) !== 'text')) {
       return valueBox(v, { label });
     }
     const span = el('span', { text: v === null ? 'null' : String(v), class: typeof v === 'number' ? 'num-val' : '' });

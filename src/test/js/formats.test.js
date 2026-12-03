@@ -137,3 +137,53 @@ test('epoch milliseconds get a date hint, other numbers do not', () => {
   assert.equal(F.epochHint(42), null);
   assert.equal(F.epochHint(1.5e12 + 0.5), null);
 });
+
+// ---- hostile values: the monitored JVM chooses them --------------------------------------------------------------
+
+const timed = (label, fn, maxMs) => {
+  const t0 = performance.now();
+  fn();
+  const ms = performance.now() - t0;
+  assert.ok(ms < maxMs, label + ' took ' + Math.round(ms) + ' ms');
+};
+
+test('detection stays fast on adversarial values', () => {
+  const big = 256 * 1024;
+  const inputs = {
+    newlines: '\n'.repeat(big),
+    spacesAndNewlines: ' \n\t'.repeat(big / 3),
+    exceptionDots: 'Exception.'.repeat(big / 10),
+    atLines: '\tat '.repeat(big / 4),
+    openBraces: '{'.repeat(big),
+    openTags: '<a'.repeat(big / 2),
+    quotes: '"'.repeat(big),
+    equals: 'a=b, '.repeat(big / 5),
+    colons: 'a: '.repeat(big / 3) + '\n',
+  };
+  for (const [name, s] of Object.entries(inputs)) {
+    timed(name, () => { const k = F.detect(s).kind; F.format(s, k); }, 1500);
+  }
+});
+
+test('deeply nested JSON and XML do not blow up when laid out', () => {
+  const json = '['.repeat(20000) + ']'.repeat(20000);
+  const xml = '<a>'.repeat(10000) + '</a>'.repeat(10000);
+  for (const s of [json, xml]) {
+    let f;
+    timed('deep', () => { f = F.format(s, F.detect(s).kind); }, 1500);
+    assert.ok(f === null || f.text.length <= 4 * s.length + 65536, 'output ' + (f && f.text.length));
+  }
+  assert.equal(F.detect(json).kind, 'json');
+});
+
+test('indentation stops growing past 32 levels, so moderately deep values are still laid out', () => {
+  const s = '['.repeat(100) + ']'.repeat(100);
+  const f = F.format(s, 'json');
+  assert.ok(f, 'formatted');
+  const widest = Math.max(...f.text.split('\n').map((l) => l.length - l.trimStart().length));
+  assert.equal(widest, 64);
+});
+
+test('unbalanced text handed to the JSON layout does not throw', () => {
+  assert.doesNotThrow(() => F.prettyJson(']]]]' + '['));
+});
