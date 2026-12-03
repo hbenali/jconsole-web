@@ -533,4 +533,22 @@ class AuthTest {
         Auth.Principal carol = auth.verifyPassword("carol", "whatever-pass", "10.0.0.2"); // only in the directory
         assertTrue(carol.admin(), "users the file does not mention keep the --admin-user rules (all, here)");
     }
+
+    @Test
+    void ldapSignInWithAnotherLetterCaseStillGetsTheUsersFileViewerRole() throws Exception {
+        Path f = usersFile(); // bob is a viewer here
+        List<String> a = new ArrayList<>(List.of("-p", "0", "--no-local", "--auth", "form", "--users-file", f.toString(),
+                "--ldap-url", "ldaps://ldap.example.org", "--ldap-dn-template", "uid={0},dc=example,dc=org", "--allow-write"));
+        Config cfg = Config.parse(a.toArray(new String[0]), Map.of());
+        cfg.validate();
+        Auth auth = new Auth(cfg);
+        auth.ldap = new Ldap("ldaps://ldap.example.org", "uid={0},dc=example,dc=org") {
+            @Override
+            boolean bind(String user, char[] password) {
+                return true; // directories match uid case-insensitively
+            }
+        };
+        assertFalse(auth.verifyPassword("BOB", "not-the-file-password", "10.0.0.1").admin(),
+                "BOB is bob: the viewer role must not be dodged by changing the letter case");
+    }
 }

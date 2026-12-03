@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -58,7 +59,11 @@ final class UserStore {
                         default -> throw new IllegalArgumentException(file + ":" + n + ": the role must be admin or viewer");
                     };
                 }
-                map.put(p[0].strip(), new Entry(p[1], admin));
+                // names are folded to lower case: a directory (LDAP) matches them case-insensitively, so "BOB" must
+                // not slip past the role written for "bob"
+                if (map.put(p[0].strip().toLowerCase(Locale.ROOT), new Entry(p[1], admin)) != null) {
+                    throw new IllegalArgumentException(file + ":" + n + ": duplicate user (names are case-insensitive)");
+                }
             }
             users = map;
             loadedAt = m;
@@ -74,7 +79,7 @@ final class UserStore {
         } catch (IllegalArgumentException e) {
             // keep serving the last good version when an edit leaves the file broken
         }
-        Entry e = users.get(user);
+        Entry e = users.get(user.toLowerCase(Locale.ROOT));
         if (e == null) {
             Passwords.burn(password);
             return null;
@@ -89,7 +94,7 @@ final class UserStore {
         } catch (IllegalArgumentException e) {
             // keep the last good version
         }
-        return users.get(user);
+        return users.get(user.toLowerCase(Locale.ROOT));
     }
 
     int size() {
