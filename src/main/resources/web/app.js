@@ -2,7 +2,7 @@
 /* jconsole-web UI. No build step, no innerHTML: every value from a JVM goes through textContent. */
 (function () {
   const $ = (id) => document.getElementById(id);
-  const state = { info: {}, vm: null, tab: 'overview', es: null, samples: [], mbean: null, thread: null, poll: null, sort: { key: 'id', dir: 1 }, stateFilter: null };
+  const state = { info: {}, vm: null, tab: 'overview', es: null, samples: [], mbean: null, thread: null, poll: null, sort: { key: 'id', dir: 1 }, stateFilter: null, gcEvents: [] };
   const MAX_POINTS = 120;
 
   function el(tag, props, ...kids) {
@@ -132,28 +132,30 @@
   const clock = (t) => new Date(t).toLocaleTimeString([], { hour12: false });
 
   function attachTooltips() {
+    for (const c of document.querySelectorAll('canvas')) attachTooltip(c);
+  }
+
+  function attachTooltip(c) {
     const tip = $('tip');
-    for (const c of document.querySelectorAll('canvas')) {
-      c.addEventListener('mousemove', (e) => {
-        const ch = c._chart;
-        if (!ch) return;
-        const r = c.getBoundingClientRect();
-        const x = e.clientX - r.left;
-        let best = 0, bd = Infinity;
-        for (let i = 0; i < ch.n; i++) { const d = Math.abs(ch.xAt(i) - x); if (d < bd) { bd = d; best = i; } }
-        if (bd > 30) { tip.hidden = true; return; }
-        clear(tip);
-        tip.append(el('div', { class: 'muted', text: ch.ts ? clock(ch.ts[best]) : '' }));
-        ch.series.forEach((s, i) => {
-          const v = s.data[best];
-          tip.append(el('div', null, el('span', { class: 'sw sw' + (i + 1) }), s.name + ': ' + (v == null ? 'n/a' : ch.opts.fmt(v))));
-        });
-        tip.hidden = false;
-        tip.style.left = Math.min(e.clientX + 14, window.innerWidth - tip.offsetWidth - 8) + 'px';
-        tip.style.top = (e.clientY + 14) + 'px';
+    c.addEventListener('mousemove', (e) => {
+      const ch = c._chart;
+      if (!ch) return;
+      const r = c.getBoundingClientRect();
+      const x = e.clientX - r.left;
+      let best = 0, bd = Infinity;
+      for (let i = 0; i < ch.n; i++) { const d = Math.abs(ch.xAt(i) - x); if (d < bd) { bd = d; best = i; } }
+      if (bd > 30) { tip.hidden = true; return; }
+      clear(tip);
+      tip.append(el('div', { class: 'muted', text: ch.ts ? clock(ch.ts[best]) : '' }));
+      ch.series.forEach((s, i) => {
+        const v = s.data[best];
+        tip.append(el('div', null, el('span', { class: 'sw sw' + (i + 1) }), s.name + ': ' + (v == null ? 'n/a' : ch.opts.fmt(v))));
       });
-      c.addEventListener('mouseleave', () => { tip.hidden = true; });
-    }
+      tip.hidden = false;
+      tip.style.left = Math.min(e.clientX + 14, window.innerWidth - tip.offsetWidth - 8) + 'px';
+      tip.style.top = (e.clientY + 14) + 'px';
+    });
+    c.addEventListener('mouseleave', () => { tip.hidden = true; });
   }
 
   function niceMax(v) {
@@ -194,6 +196,34 @@
       { name: 'process', data: s.map((x) => x.cpu.process) },
       { name: 'system', data: s.map((x) => x.cpu.system) },
     ], { max: 1, fmt: (v) => Math.round(v * 100) + '%' }, ts);
+    // GC time per sample interval (every JVM), and the longest pause in it when the JVM sends GC notifications
+    const gcSeries = [{ name: 'GC time', data: s.map((x, i) => (i === 0 ? null : Math.max(0, x.gc.timeMs - s[i - 1].gc.timeMs))) }];
+    if (s.some((x) => x.gcEvents != null)) {
+      gcSeries.push({ name: 'longest pause', data: s.map((x) => (x.gcEvents == null ? null
+        : x.gcEvents.reduce((m, e) => (e.pause && e.durationMs != null ? Math.max(m, e.durationMs) : m), 0))) });
+    }
+    drawChart($('c-gc'), gcSeries, { fmt: (v) => fmtMs(v) }, ts);
+    const lastPause = state.gcEvents.slice().reverse().find((e) => e.pause && e.durationMs != null);
+    $('v-gc').textContent = num(last.gc.count) + ' runs' + (lastPause ? ', last pause ' + fmtPause(lastPause.durationMs) : '');
+    drawWatches();
+  }
+
+  /** Milliseconds for display; a GC duration of 0 is a pause shorter than the JVM's 1 ms resolution. */
+  const fmtMs = (v) => (v == null ? 'n/a' : v >= 10000 ? (v / 1000).toFixed(1) + ' s' : (v < 10 && v % 1 ? v.toFixed(1) : Math.round(v)) + ' ms');
+  const fmtPause = (v) => (v === 0 ? '< 1 ms' : fmtMs(v));
+
+  function renderGcRecent() {
+    const ev = state.gcEvents;
+    $('gcRecent').hidden = !ev.length;
+    $('gcRecentCount').textContent = ev.length ? '(last ' + ev.length + ')' : '';
+    const tb = $('gcTable').tBodies[0];
+    clear(tb);
+    for (const e of ev.slice().reverse()) {
+      tb.append(el('tr', null, el('td', { text: clock(e.at) }), el('td', { text: e.name }), el('td', { text: e.action }),
+        el('td', { text: e.cause || '' }),
+        el('td', { class: 'num', text: e.durationMs == null ? 'n/a' : fmtPause(e.durationMs) + (e.pause ? '' : ' (concurrent)') }),
+        el('td', { class: 'num', text: e.before == null ? 'n/a' : bytes(e.before) + ' → ' + bytes(e.after) })));
+    }
   }
 
   // ---- live stream ------------------------------------------------------
@@ -206,6 +236,8 @@
   function startStream() {
     stopStream();
     state.samples = [];
+    state.gcEvents = [];
+    renderGcRecent();
     redraw();
     if (!state.vm) return;
     $('status').textContent = 'connecting…'; setDot('wait');
@@ -214,8 +246,14 @@
     es.onmessage = (ev) => {
       banner('');
       $('status').textContent = ''; setDot('ok');
-      state.samples.push(JSON.parse(ev.data));
+      const smp = JSON.parse(ev.data);
+      state.samples.push(smp);
       if (state.samples.length > MAX_POINTS) state.samples.shift();
+      if (smp.gcEvents && smp.gcEvents.length) {
+        state.gcEvents.push(...smp.gcEvents);
+        if (state.gcEvents.length > 30) state.gcEvents.splice(0, state.gcEvents.length - 30);
+        renderGcRecent();
+      }
       redraw();
     };
     es.addEventListener('lost', (ev) => {
@@ -249,8 +287,8 @@
   }
 
   function loadTab() {
-    if (!state.vm) return;
-    const run = { overview: redraw, memory: loadMemory, threads: loadThreads, mbeans: loadMBeans, summary: loadSummary, dcmd: loadDcmd, jfr: loadJfr }[state.tab];
+    if (!state.vm && state.tab !== 'dashboard') return;
+    const run = { overview: redraw, memory: loadMemory, threads: loadThreads, mbeans: loadMBeans, summary: loadSummary, dcmd: loadDcmd, jfr: loadJfr, dashboard: loadDashboard }[state.tab];
     Promise.resolve(run()).catch((e) => banner(e.message));
   }
 
@@ -280,9 +318,23 @@
   }
 
   let lastThreads = null;
+  /** CPU time per thread at the previous load: the CPU % column is the difference over the wall time in between. */
+  let cpuPrev = null;
 
   async function loadThreads() {
-    lastThreads = await api(vmPath('threads'));
+    const vm = state.vm;
+    const d = await api(vmPath('threads'));
+    if (vm !== state.vm) return;
+    const at = d.ts || Date.now(); // the server's clock: the request's own latency does not skew the CPU %
+    if (cpuPrev && cpuPrev.vm === vm && at - cpuPrev.at > 500) {
+      const dt = at - cpuPrev.at;
+      for (const t of d.threads) {
+        const p = cpuPrev.cpu.get(t.id);
+        t.cpuPct = t.cpuMs != null && p != null ? Math.max(0, ((t.cpuMs - p) / dt) * 100) : null;
+      }
+    }
+    cpuPrev = { vm, at, cpu: new Map(d.threads.map((t) => [t.id, t.cpuMs])) };
+    lastThreads = d;
     renderThreads();
     if (state.thread != null) showThread(state.thread, true);
   }
@@ -292,7 +344,12 @@
     if (!d) return;
     const filter = $('threadFilter').value.toLowerCase();
     const dead = new Set(d.deadlocked.map(String));
-    $('threadInfo').textContent = d.threads.length + ' live, peak ' + d.peak;
+    let info = d.threads.length + ' live, peak ' + d.peak;
+    const busiest = d.threads.reduce((b, t) => (t.cpuPct != null && (!b || t.cpuPct > b.cpuPct) ? t : b), null);
+    if (busiest && busiest.cpuPct >= 1) info += ' · busiest: ' + busiest.name + ' (' + busiest.cpuPct.toFixed(0) + '% of a core)';
+    else if (!d.cpuTime) info += ' · no CPU time per thread on this JVM';
+    else if (!busiest) info += ' · CPU % after the next refresh';
+    $('threadInfo').textContent = info;
     const dl = $('deadlock');
     dl.hidden = dead.size === 0;
     dl.textContent = dead.size ? 'Deadlock detected between thread IDs: ' + [...dead].join(', ') : '';
@@ -326,6 +383,7 @@
         el('td', { class: 'num', text: t.id }), el('td', { text: t.name }),
         el('td', null, el('span', { class: 'badge st-' + t.state, text: t.state })),
         el('td', { class: 'num', text: t.cpuMs == null ? '' : num(t.cpuMs) }),
+        el('td', { class: 'num', text: t.cpuPct == null ? '' : t.cpuPct.toFixed(1) }),
         el('td', { class: 'num', text: num(t.blockedCount) }), el('td', { class: 'num', text: num(t.waitedCount) }));
       tr.tabIndex = 0;
       tr.addEventListener('click', () => showThread(t.id));
@@ -405,8 +463,16 @@
 
     if (a.hot.length) {
       body.append(compareTable('Hot: most CPU time between the first and the last sample',
-        [{ text: 'Thread' }, { text: 'CPU ms', num: true }, { text: 'State' }, { text: 'Top frame (last sample)' }],
-        a.hot.map((t) => el('tr', null, el('td', null, threadLink(t)), el('td', { class: 'num', text: num(t.cpuMs) }), stateCell(t.state), frameCell(t.frame)))));
+        [{ text: 'Thread' }, { text: 'CPU ms', num: true }, { text: '% of a core', num: true }, { text: 'State' }, { text: 'Top frame and stack (last sample)' }],
+        a.hot.map((t) => {
+          const cell = frameCell(t.frame);
+          if (t.frames && t.frames.length > 1) {
+            cell.append(el('details', null, el('summary', { text: 'Stack (' + t.frames.length + ' frames)' }),
+              el('pre', { text: t.frames.map((f) => 'at ' + f).join('\n') })));
+          }
+          return el('tr', null, el('td', null, threadLink(t)), el('td', { class: 'num', text: num(t.cpuMs) }),
+            el('td', { class: 'num', text: a.elapsedMs > 0 ? ((t.cpuMs / a.elapsedMs) * 100).toFixed(1) : '' }), stateCell(t.state), cell);
+        })));
     } else body.append(el('p', { class: 'muted', text: a.cpuTime ? 'Hot: no thread used CPU time in between.' : 'Hot: this JVM does not report CPU time per thread.' }));
 
     if (a.blocked.length) {
@@ -626,13 +692,419 @@
           });
           valCell.append(el('div', { class: 'row' }, input, btn, msg));
         }
-        tb.append(el('tr', null,
-          el('td', null, el('span', { class: 'attr-name', text: a.name }), el('div', { class: 'muted', text: a.type + (a.description ? ' · ' + a.description : '') })),
-          valCell));
+        const nameCell = el('td', null, el('span', { class: 'attr-name', text: a.name }), el('div', { class: 'muted', text: a.type + (a.description ? ' · ' + a.description : '') }));
+        const keys = a.readable && !a.error ? plotKeys(a.value) : undefined;
+        if (keys !== undefined) {
+          const msg = el('span', { class: 'muted', role: 'status' });
+          const plot = el('button', { type: 'button', class: 'ghost small', text: 'Plot', title: 'Chart this value on the Overview tab' });
+          plot.addEventListener('click', () => { msg.textContent = ' ' + addWatch({ name: d.name, attribute: a.name, keys }); });
+          nameCell.append(el('div', null, plot, msg));
+        }
+        tb.append(el('tr', null, nameCell, valCell));
       }
       box.append(el('table', null, el('thead', null, el('tr', null, el('th', { text: 'Name' }), el('th', { text: 'Value' }))), tb));
     }
     if (d.operations.length) renderOperations(box, d.name, d.operations, writable);
+    if (d.broadcaster) {
+      const nb = el('div', { id: 'notifBox', 'data-mbean': d.name });
+      box.append(nb);
+      renderNotifications(nb, d.name, d.notifications || []);
+    }
+  }
+
+  /** What Plot charts: null for a number, the numeric items (at most 4) of a composite value, undefined for neither. */
+  function plotKeys(v) {
+    if (typeof v === 'number' || typeof v === 'boolean' || (typeof v === 'string' && /^-?\d{16,}$/.test(v))) return null;
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      const ks = Object.keys(v).filter((k) => typeof v[k] === 'number' || (typeof v[k] === 'string' && /^-?\d{16,}$/.test(v[k])));
+      // a MemoryUsage: used and committed (init and max would flatten them)
+      if (ks.includes('used') && ks.includes('committed')) return ['used', 'committed'];
+      if (ks.length) return ks.slice(0, 4);
+    }
+    return undefined;
+  }
+
+  // ---- MBean notifications ------------------------------------------------
+
+  /** Open subscriptions of the selected JVM: MBean name -> { ctrl, items (newest first), dropped, state, error }. */
+  const subs = new Map();
+  const MAX_NOTIFS = 200;
+
+  function closeSubs() {
+    for (const sub of subs.values()) sub.ctrl.abort();
+    subs.clear();
+  }
+
+  /** A live stream read with fetch (not EventSource): a refusal (409, 429) shows its reason, and nothing reconnects by itself. */
+  async function subscribe(name) {
+    const sub = { ctrl: new AbortController(), items: [], dropped: 0, lost: 0, state: 'connecting', error: '' };
+    subs.set(name, sub);
+    refreshNotifications(name);
+    try {
+      const r = await fetch('api/' + vmPath('notifications?name=' + encodeURIComponent(name)), { signal: sub.ctrl.signal });
+      if (r.status === 401) { location.reload(); return; }
+      if (!r.ok) {
+        let m = r.statusText;
+        try { m = (await r.json()).error || m; } catch (_) { /* keep the status text */ }
+        throw new Error(m);
+      }
+      const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+      let buf = '';
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += value;
+        for (let i = buf.indexOf('\n\n'); i >= 0; i = buf.indexOf('\n\n')) {
+          sseEvent(sub, name, buf.slice(0, i));
+          buf = buf.slice(i + 2);
+        }
+      }
+      if (sub.state !== 'lost') sub.state = 'ended';
+    } catch (e) {
+      if (e.name === 'AbortError') return;
+      sub.ctrl.abort(); // a page error mid-stream: close it, or the server keeps the stream (and the slot) open
+      sub.state = 'failed';
+      sub.error = e.message;
+    }
+    if (subs.get(name) === sub) refreshNotifications(name);
+  }
+
+  function sseEvent(sub, name, block) {
+    let type = 'message', data = '';
+    for (const line of block.split('\n')) {
+      if (line.startsWith('event: ')) type = line.slice(7);
+      else if (line.startsWith('data: ')) data += line.slice(6);
+    }
+    if (!data) return; // a keep-alive comment
+    const d = JSON.parse(data);
+    if (type === 'subscribed') sub.state = 'on';
+    else if (type === 'lost') { sub.state = 'lost'; sub.error = d.error; }
+    else {
+      for (const n of d.notifications) sub.items.unshift(n);
+      if (sub.items.length > MAX_NOTIFS) sub.items.length = MAX_NOTIFS;
+      sub.dropped = d.dropped;
+      sub.lost = d.lost || 0;
+      if (addNotificationRows(name, d.notifications)) return;
+    }
+    refreshNotifications(name);
+  }
+
+  function unsubscribe(name) {
+    const sub = subs.get(name);
+    if (sub) sub.ctrl.abort();
+    subs.delete(name);
+    refreshNotifications(name);
+  }
+
+  function refreshNotifications(name) {
+    const nb = $('notifBox');
+    if (nb && nb.dataset.mbean === name) renderNotifications(nb, name, nb._declared || []);
+  }
+
+  const SUB_TEXT = { connecting: 'Subscribing…', on: 'Listening', ended: 'The stream ended.', lost: '', failed: '' };
+
+  function notifStatus(sub) {
+    let status = sub ? (sub.error ? (sub.state === 'lost' ? 'Connection lost: ' : 'Cannot subscribe: ') + sub.error : SUB_TEXT[sub.state])
+      : 'Not subscribed: nothing is received until you subscribe.';
+    if (sub && sub.dropped) status += ' · ' + num(sub.dropped) + ' dropped (they came faster than they were sent)';
+    if (sub && sub.lost) status += ' · ' + num(sub.lost) + ' not received (the JVM dropped them, or their data uses application classes, which this server does not read)';
+    return status;
+  }
+
+  function notificationRow(n) {
+    const extra = {};
+    for (const k of ['attributeName', 'oldValue', 'newValue', 'mbeanName', 'userData']) if (n[k] != null) extra[k] = n[k];
+    const keys = Object.keys(extra);
+    let data = '';
+    const v = keys.length === 1 && keys[0] === 'userData' ? n.userData : keys.length ? extra : undefined;
+    if (v !== undefined) {
+      // small data on one line; larger or long text gets the value box (format, expand, copy)
+      const one = typeof v === 'string' ? v : JSON.stringify(v);
+      data = one.length <= 160 && !one.includes('\n') ? el('code', { class: 'val', text: one }) : renderValue(v, 'notification data');
+    }
+    return el('tr', null,
+      el('td', { text: new Date(n.timeStamp > 0 ? n.timeStamp : n.received).toLocaleTimeString() }),
+      el('td', { class: 'notif-type', text: n.type || '' }),
+      el('td', { class: 'val', text: n.message || '' }),
+      el('td', { class: 'notif-data' }, data));
+  }
+
+  /**
+   * New notifications on the shown MBean: rows are added on top and the oldest go, so what the user expanded stays
+   * open. False when the list is not on screen as a table yet (then it is drawn whole).
+   */
+  function addNotificationRows(name, list) {
+    const nb = $('notifBox');
+    if (!nb || nb.dataset.mbean !== name || !nb._tbody) return false;
+    const sub = subs.get(name);
+    for (const n of list) nb._tbody.insertBefore(notificationRow(n), nb._tbody.firstChild);
+    while (nb._tbody.rows.length > MAX_NOTIFS) nb._tbody.lastChild.remove();
+    nb._badge.textContent = String(sub.items.length);
+    nb._status.textContent = notifStatus(sub);
+    return true;
+  }
+
+  function renderNotifications(nb, name, declared) {
+    nb._declared = declared;
+    nb._tbody = null;
+    clear(nb);
+    const sub = subs.get(name);
+    const head = el('div', { class: 'ops-head' }, el('h3', { text: 'Notifications' }));
+    nb._badge = el('span', { class: 'badge', text: sub ? String(sub.items.length) : '' });
+    if (sub) head.append(nb._badge);
+    nb.append(head);
+    const types = declared.flatMap((x) => x.types);
+    if (types.length) nb.append(el('p', { class: 'muted', text: 'Declared: ' + types.join(', ') }));
+    const row = el('div', { class: 'row' });
+    const live = sub && (sub.state === 'on' || sub.state === 'connecting');
+    const btn = el('button', { type: 'button', text: live ? 'Unsubscribe' : 'Subscribe' });
+    btn.addEventListener('click', () => { if (live) unsubscribe(name); else subscribe(name); });
+    row.append(btn);
+    if (sub) {
+      const c = el('button', { type: 'button', class: 'ghost', text: 'Clear' });
+      c.addEventListener('click', () => { sub.items = []; refreshNotifications(name); });
+      row.append(c);
+    }
+    nb._status = el('span', { class: sub && sub.error ? 'error' : 'muted', role: 'status', text: notifStatus(sub) });
+    row.append(nb._status);
+    nb.append(row);
+    if (!sub || (!live && !sub.items.length)) return; // a live one gets its (empty) table now, rows are added to it
+    const tb = el('tbody');
+    for (const n of sub.items) tb.append(notificationRow(n));
+    nb._tbody = tb;
+    nb.append(el('table', { class: 'notif-table' }, el('thead', null, el('tr', null, el('th', { text: 'Time' }), el('th', { text: 'Type' }),
+      el('th', { text: 'Message' }), el('th', { text: 'Data' }))), tb));
+  }
+
+  // ---- watched attributes (Plot) ----------------------------------------------
+
+  const MAX_WATCHES = 8;
+  let watches = [], watchData = [], watchBusy = false;
+  const watchKey = () => 'jcw-watch:' + state.vm;
+
+  function loadWatches() {
+    watches = [];
+    if (state.vm) {
+      try {
+        const w = JSON.parse(localStorage.getItem(watchKey()) || '[]');
+        if (Array.isArray(w)) {
+          watches = w.filter((x) => x && typeof x.name === 'string' && typeof x.attribute === 'string'
+            && (x.keys == null || (Array.isArray(x.keys) && x.keys.length >= 1 && x.keys.length <= 4 && x.keys.every((k) => typeof k === 'string'))))
+            .slice(0, MAX_WATCHES);
+        }
+      } catch (_) { /* unreadable: start empty */ }
+    }
+    watchData = watches.map(() => ({ ts: [], series: [], error: '' }));
+    renderWatches();
+  }
+
+  function saveWatches() {
+    try { localStorage.setItem(watchKey(), JSON.stringify(watches)); } catch (_) { /* storage full or off: charts last until reload */ }
+  }
+
+  function addWatch(w) {
+    if (watches.some((x) => x.name === w.name && x.attribute === w.attribute)) return 'already on the Overview tab';
+    if (watches.length >= MAX_WATCHES) return 'at most ' + MAX_WATCHES + ' charts: remove one on the Overview tab first';
+    watches.push({ name: w.name, attribute: w.attribute, keys: w.keys, rate: false });
+    watchData.push({ ts: [], series: [], error: '' });
+    saveWatches();
+    renderWatches();
+    pollWatches();
+    return 'added to the Overview tab';
+  }
+
+  function removeWatch(i) {
+    watches.splice(i, 1);
+    watchData.splice(i, 1);
+    saveWatches();
+    renderWatches();
+  }
+
+  function renderWatches() {
+    const grid = $('watchGrid');
+    clear(grid);
+    $('watchSection').hidden = !watches.length;
+    watches.forEach((w, i) => {
+      const canvas = el('canvas', { width: '480', height: '180', role: 'img', 'aria-label': w.attribute + ' chart' });
+      const rate = el('button', { type: 'button', class: 'ghost small', 'aria-pressed': String(!!w.rate), text: w.rate ? 'per second' : 'value',
+        title: 'Switch between the value and its change per second (for counters)' });
+      rate.addEventListener('click', () => { w.rate = !w.rate; saveWatches(); renderWatches(); });
+      const rm = el('button', { type: 'button', class: 'ghost small', text: 'Remove', 'aria-label': 'Remove the ' + w.attribute + ' chart' });
+      rm.addEventListener('click', () => removeWatch(i));
+      const short = w.name.length > 70 ? w.name.slice(0, 69) + '…' : w.name;
+      const fig = el('figure', { class: 'watch' },
+        el('figcaption', null, el('span', { text: w.attribute }), ' ', el('span', { class: 'muted', id: 'wv' + i }),
+          el('span', { class: 'watch-actions' }, rate, rm), el('div', { class: 'muted small-text', title: w.name, text: short })),
+        canvas);
+      grid.append(fig);
+      attachTooltip(canvas);
+    });
+    drawWatches();
+  }
+
+  function drawWatches() {
+    if (state.tab !== 'overview') return;
+    watches.forEach((w, i) => {
+      const fig = $('watchGrid').children[i];
+      const d = watchData[i];
+      if (!fig || !d) return;
+      const names = w.keys || [w.attribute];
+      const series = names.map((n, k) => {
+        const raw = d.series[k] || [];
+        const data = !w.rate ? raw : raw.map((v, j) => (j === 0 || v == null || raw[j - 1] == null ? null
+          : Math.max(0, (v - raw[j - 1]) / Math.max(0.001, (d.ts[j] - d.ts[j - 1]) / 1000))));
+        return { name: w.rate ? n + '/s' : n, data };
+      });
+      const cur = series.map((x) => x.data[x.data.length - 1]).find((v) => v != null);
+      $('wv' + i).textContent = d.error ? d.error : cur == null ? '' : fmtNum(cur);
+      if (series[0].data.length) drawChart(fig.querySelector('canvas'), series, { fmt: fmtNum }, d.ts);
+    });
+  }
+
+  function fmtNum(v) {
+    if (v == null) return 'n/a';
+    const a = Math.abs(v);
+    if (a >= 1e12) return (v / 1e12).toFixed(1) + 'T';
+    if (a >= 1e9) return (v / 1e9).toFixed(1) + 'G';
+    if (a >= 1e6) return (v / 1e6).toFixed(1) + 'M';
+    if (a >= 1e4) return (v / 1e3).toFixed(1) + 'k';
+    return a >= 100 || v === Math.round(v) ? String(Math.round(v)) : v.toPrecision(3);
+  }
+
+  async function pollWatches() {
+    if (!state.vm || !watches.length || watchBusy || document.hidden) return;
+    const vm = state.vm, ws = watches.slice(), data = watchData.slice();
+    const items = [];
+    for (const w of ws) for (const k of (w.keys || [null])) items.push(k == null ? { name: w.name, attribute: w.attribute } : { name: w.name, attribute: w.attribute, key: k });
+    watchBusy = true;
+    try {
+      const r = await api(vmPath('values?q=' + encodeURIComponent(JSON.stringify(items))));
+      if (vm !== state.vm) return;
+      let j = 0;
+      ws.forEach((w, i) => {
+        const d = data[i];
+        const n = (w.keys || [null]).length;
+        d.ts.push(r.ts);
+        d.error = '';
+        for (let k = 0; k < n; k++, j++) {
+          const v = r.values[j];
+          if (!d.series[k]) d.series[k] = d.ts.slice(0, -1).map(() => null);
+          d.series[k].push(v && v.value != null ? Number(v.value) : null);
+          if (v && v.error) d.error = v.error;
+        }
+        if (d.ts.length > MAX_POINTS) { d.ts.shift(); for (const s of d.series) s.shift(); }
+      });
+      drawWatches();
+    } catch (e) {
+      for (const d of data) d.error = e.message;
+      drawWatches();
+    } finally {
+      watchBusy = false;
+    }
+  }
+
+  // ---- All JVMs -------------------------------------------------------------
+
+  /** Recent values per JVM id for the trend lines: { ts, heap, cpu, gc }. */
+  const dashHist = new Map();
+  const DASH_POINTS = 60;
+
+  async function loadDashboard() {
+    const d = await api('dashboard');
+    const tb = $('dashTable').tBodies[0];
+    clear(tb);
+    for (const id of dashHist.keys()) if (!d.vms.some((v) => v.id === id)) dashHist.delete(id); // gone JVMs
+    let up = 0;
+    for (const v of d.vms) {
+      let h = dashHist.get(v.id);
+      if (!h) { h = { ts: [], heap: [], cpu: [], gc: [] }; dashHist.set(v.id, h); }
+      if (v.state === 'up' && h.ts[h.ts.length - 1] !== v.ts) {
+        h.ts.push(v.ts); h.heap.push(v.heapUsed); h.cpu.push(v.cpu); h.gc.push(v.gcTimeMs);
+        if (h.ts.length > DASH_POINTS) for (const k of ['ts', 'heap', 'cpu', 'gc']) h[k].shift();
+      }
+      if (v.state === 'up') up++;
+      const open = el('button', { type: 'button', class: 'link', text: v.name, title: 'Open ' + v.name + ' (' + v.detail + ')' });
+      open.addEventListener('click', () => { $('vm').value = v.id; selectVm(v.id); showTab('overview'); });
+      const label = { up: 'up', down: 'down', idle: 'not opened', skipped: 'not read' }[v.state] || v.state;
+      const stateCell = el('td', null, el('span', { class: 'badge dash-' + v.state, text: label, title: v.error || '' }));
+      if (v.error) stateCell.append(el('div', { class: 'muted small-text', text: v.error }));
+      if (v.state !== 'up') {
+        tb.append(el('tr', null, el('td', null, open, el('div', { class: 'muted small-text', text: v.detail })), stateCell,
+          el('td', { colspan: '8', class: 'muted', text: v.state === 'idle' ? 'Open it to connect (attaches to the JVM).' : '' })));
+        continue;
+      }
+      const hmax = v.heapMax > 0 ? v.heapMax : v.heapCommitted;
+      const meter = el('div', { class: 'meter' }, el('span'));
+      meter.firstChild.style.width = (hmax > 0 ? Math.min(100, (v.heapUsed / hmax) * 100) : 0).toFixed(1) + '%';
+      const gcDelta = h.gc.length > 1 && h.gc[h.gc.length - 2] != null && v.gcTimeMs != null ? v.gcTimeMs - h.gc[h.gc.length - 2] : null;
+      tb.append(el('tr', null,
+        el('td', null, open, el('div', { class: 'muted small-text', text: v.detail })),
+        stateCell,
+        el('td', null, el('div', { text: bytes(v.heapUsed) + ' / ' + bytes(hmax) }), meter),
+        el('td', { class: 'spark-col' }, sparkline(h.heap, hmax, 'heap used trend')),
+        el('td', { class: 'num', text: v.cpu == null ? 'n/a' : (v.cpu * 100).toFixed(1) + '%' }),
+        el('td', { class: 'spark-col' }, sparkline(h.cpu, 1, 'CPU trend')),
+        el('td', { class: 'num', text: num(v.threads) }),
+        el('td', { class: 'num' + (v.deadlocked > 0 ? ' error' : ''), text: v.deadlocked == null ? 'n/a' : num(v.deadlocked) }),
+        el('td', { class: 'num', text: v.gcTimeMs == null ? 'n/a' : fmtMs(v.gcTimeMs) + (gcDelta ? ' (+' + fmtMs(gcDelta) + ')' : '') }),
+        el('td', { class: 'num', text: v.uptimeMs == null ? 'n/a' : dur(v.uptimeMs) })));
+    }
+    $('dashInfo').textContent = up + ' of ' + d.vms.length + ' JVMs answering · ' + new Date().toLocaleTimeString();
+  }
+
+  /** A small trend line (no axes): the values scaled to max (or to their own maximum). */
+  function sparkline(values, max, label) {
+    const c = el('canvas', { class: 'spark', width: '120', height: '28', role: 'img', 'aria-label': label });
+    requestAnimationFrame(() => {
+      const dpr = window.devicePixelRatio || 1, w = c.clientWidth || 120, hh = c.clientHeight || 28;
+      c.width = Math.round(w * dpr); c.height = Math.round(hh * dpr);
+      const g = c.getContext('2d');
+      g.scale(dpr, dpr);
+      const vals = values.filter((v) => v != null);
+      if (vals.length < 2) return;
+      const top = max > 0 ? max : Math.max(...vals) || 1;
+      g.strokeStyle = css('--c1'); g.lineWidth = 1.5; g.beginPath();
+      let started = false;
+      values.forEach((v, i) => {
+        if (v == null) { started = false; return; }
+        const x = (w - 2) * (i / (DASH_POINTS - 1)) + 1 + (w - 2) * ((DASH_POINTS - values.length) / (DASH_POINTS - 1));
+        const y = hh - 2 - (hh - 4) * Math.min(1, v / top);
+        if (!started) { g.moveTo(x, y); started = true; } else g.lineTo(x, y);
+      });
+      g.stroke();
+    });
+    return c;
+  }
+
+  // ---- snapshot ---------------------------------------------------------------
+
+  async function downloadSnapshot() {
+    const vm = state.vm, btn = $('snapshotBtn'), msg = $('snapshotMsg');
+    if (!vm) return;
+    btn.disabled = true;
+    msg.textContent = 'Taking a snapshot…';
+    try {
+      const r = await fetch('api/' + vmPath('snapshot'));
+      if (r.status === 401) { location.reload(); return; }
+      if (!r.ok) {
+        let m = r.statusText;
+        try { m = (await r.json()).error || m; } catch (_) { /* keep the status text */ }
+        throw new Error(m);
+      }
+      const blob = await r.blob();
+      const m = /filename="([^"]+)"/.exec(r.headers.get('Content-Disposition') || '');
+      const file = m ? m[1] : 'jvm-snapshot.json';
+      const a = el('a', { href: URL.createObjectURL(blob), download: file, class: 'offscreen' });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+      msg.textContent = 'Saved ' + file + ' (' + bytes(blob.size) + ').';
+    } catch (e) {
+      msg.textContent = 'Snapshot failed: ' + e.message;
+    } finally {
+      btn.disabled = false;
+    }
   }
 
   const shortType = (t) => String(t).replace(/^java\.(lang|util)\./, '');
@@ -968,6 +1440,8 @@
   function selectVm(id) {
     state.vm = id || null;
     state.thread = null;
+    cpuPrev = null;
+    closeSubs();
     resetCompare();
     mbeanData = null;
     state.mbean = null;
@@ -975,6 +1449,7 @@
     clear($('mbeanDetail'));
     $('mbeanDetail').append(el('p', { class: 'muted', text: 'Select an MBean.' }));
     banner('');
+    loadWatches();
     if (!id) { stopStream(); $('status').textContent = ''; return; }
     location.hash = id;
     startStream();
@@ -994,6 +1469,7 @@
 
   async function init() {
     state.info = await api('info');
+    setInterval(pollWatches, Math.max(1000, state.info.intervalMs || 2000));
     $('ver').textContent = 'v' + state.info.version;
     renderWho();
     $('signout').hidden = !state.info.canSignOut;
@@ -1091,9 +1567,12 @@
     c.setAttribute('aria-label', c.closest('figure').querySelector('figcaption').firstChild.textContent.trim() + ' chart; current values are in the caption');
   }
   attachTooltips();
+  $('snapshotBtn').addEventListener('click', downloadSnapshot);
+  $('dashRefresh').addEventListener('click', () => loadDashboard().catch((e) => banner(e.message)));
   window.addEventListener('resize', () => state.tab === 'overview' && redraw());
   document.addEventListener('themechange', () => { if (state.tab === 'overview') redraw(); });
   setInterval(() => { if (state.tab === 'threads' && state.vm && !document.hidden) loadThreads().catch(() => {}); }, 5000);
+  setInterval(() => { if (state.tab === 'dashboard' && !document.hidden) loadDashboard().catch(() => {}); }, 5000);
 
   init().catch((e) => banner(e.message));
 })();

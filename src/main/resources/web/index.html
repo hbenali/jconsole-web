@@ -46,6 +46,7 @@
   <button role="tab" data-tab="summary">VM Summary</button>
   <button role="tab" data-tab="dcmd">Diagnostics</button>
   <button role="tab" data-tab="jfr" hidden>Flight Recorder</button>
+  <button role="tab" data-tab="dashboard">All JVMs</button>
 </div></nav>
 
 <main id="main" tabindex="-1">
@@ -65,7 +66,17 @@
       <figure><figcaption>Threads <span id="v-threads" class="muted"></span></figcaption><canvas id="c-threads" width="480" height="180"></canvas></figure>
       <figure><figcaption>Classes <span id="v-classes" class="muted"></span></figcaption><canvas id="c-classes" width="480" height="180"></canvas></figure>
       <figure><figcaption>CPU usage <span id="v-cpu" class="muted"></span></figcaption><canvas id="c-cpu" width="480" height="180"></canvas></figure>
+      <figure><figcaption>Garbage collection <span id="v-gc" class="muted"></span></figcaption><canvas id="c-gc" width="480" height="180"></canvas></figure>
     </div>
+    <details id="gcRecent" class="panel" hidden>
+      <summary>Recent collections <span id="gcRecentCount" class="muted"></span></summary>
+      <table id="gcTable"><thead><tr><th>Time</th><th>Collector</th><th>Action</th><th>Cause</th><th class="num">Duration</th><th class="num">Heap before → after</th></tr></thead><tbody></tbody></table>
+    </details>
+    <section id="watchSection" hidden aria-labelledby="watchTitle">
+      <h3 id="watchTitle">Watched attributes</h3>
+      <p class="muted">Added with Plot on the MBeans tab; kept in this browser for this JVM.</p>
+      <div id="watchGrid" class="grid"></div>
+    </section>
   </section>
 
   <section id="tab-memory" hidden>
@@ -95,7 +106,7 @@
     </section>
     <p id="deadlock" class="banner" hidden></p>
     <div class="split">
-      <table id="threadTable"><thead><tr><th data-sort="id" class="num">ID</th><th data-sort="name">Name</th><th data-sort="state">State</th><th data-sort="cpuMs" class="num">CPU ms</th><th data-sort="blockedCount" class="num">Blocked</th><th data-sort="waitedCount" class="num">Waited</th></tr></thead><tbody></tbody></table>
+      <table id="threadTable"><thead><tr><th data-sort="id" class="num">ID</th><th data-sort="name">Name</th><th data-sort="state">State</th><th data-sort="cpuMs" class="num">CPU ms</th><th data-sort="cpuPct" class="num" title="Share of one core used since the previous refresh (the table refreshes every 5 s)">CPU %</th><th data-sort="blockedCount" class="num">Blocked</th><th data-sort="waitedCount" class="num">Waited</th></tr></thead><tbody></tbody></table>
       <pre id="threadStack" class="stack-view">Select a thread to see its stack trace.</pre>
     </div>
   </section>
@@ -116,6 +127,10 @@
   </section>
 
   <section id="tab-summary" hidden>
+    <div class="row">
+      <button id="snapshotBtn" type="button">Download snapshot</button>
+      <span id="snapshotMsg" class="muted" role="status">One JSON file with this summary, memory pools, threads, a thread dump, VM flags and heap layout, for a support ticket. Values named like passwords, tokens or keys are replaced.</span>
+    </div>
     <div id="summaryBody"></div>
   </section>
 
@@ -145,6 +160,16 @@
     </form>
     <p id="jfrNote" class="muted">Recordings run inside the selected JVM. A running recording is downloaded from a copy and keeps running; open the .jfr file in JDK Mission Control or with <code>jfr print</code>.</p>
     <table id="jfrTable"><thead><tr><th class="num">ID</th><th>Name</th><th>State</th><th>Started</th><th class="num">Duration</th><th class="num">Size</th><th class="num">Max size</th><th>Actions</th></tr></thead><tbody></tbody></table>
+  </section>
+
+  <section id="tab-dashboard" hidden>
+    <div class="row">
+      <span id="dashInfo" class="muted" role="status"></span>
+      <span class="spacer"></span>
+      <button id="dashRefresh" type="button">Refresh</button>
+    </div>
+    <table id="dashTable"><thead><tr><th>JVM</th><th>State</th><th>Heap</th><th class="spark-col">Heap trend</th><th class="num">CPU</th><th class="spark-col">CPU trend</th><th class="num">Threads</th><th class="num">Deadlocked</th><th class="num">GC time</th><th class="num">Uptime</th></tr></thead><tbody></tbody></table>
+    <p class="muted">This JVM, the configured targets, added connections and the local JVMs already opened, every 5 s. A local JVM is read only once you open it, since that attaches to it.</p>
   </section>
 </main>
 <footer>jconsole-web <span id="ver"></span> &middot; by <a href="https://github.com/hbenali" target="_blank" rel="noopener noreferrer">Houssem Ben Ali</a> &middot; <a href="https://github.com/hbenali/jconsole-web" target="_blank" rel="noopener noreferrer">source</a> &middot; MIT</footer>

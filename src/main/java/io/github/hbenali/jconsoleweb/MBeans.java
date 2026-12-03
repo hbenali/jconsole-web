@@ -126,8 +126,21 @@ final class MBeans {
                     "params", params, "invocable", simple, "impact", impact(o.getImpact()),
                     "allowed", policy.mayInvoke(name, o.getName())));
         }
-        return Json.obj("name", name.getCanonicalName(), "className", info.getClassName(),
+        boolean broadcaster = info.getNotifications() != null && info.getNotifications().length > 0;
+        if (!broadcaster) {
+            try {
+                broadcaster = c.isInstanceOf(name, javax.management.NotificationBroadcaster.class.getName());
+            } catch (java.io.IOException e) {
+                throw e;
+            } catch (Exception e) {
+                // cannot tell: no Notifications section
+            }
+        }
+        Map<String, Object> out = Json.obj("name", name.getCanonicalName(), "className", info.getClassName(),
                 "description", info.getDescription(), "attributes", attrs, "operations", ops);
+        out.put("broadcaster", broadcaster);
+        out.put("notifications", Notifications.describe(info.getNotifications()));
+        return out;
     }
 
     private static String desc(MBeanFeatureInfo f, String own) {

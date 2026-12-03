@@ -50,6 +50,10 @@ final class WebServer {
     private final WritePolicy policy;
     /** GET /metrics; null when no metrics token is configured (the path is then unknown, 404). */
     private final Prometheus prometheus;
+    /** GET /api/dashboard: the vital signs of every JVM, cached and bounded on its own pool. */
+    private final Dashboard dashboard;
+    /** Snapshots being taken at a time: each reads a JVM for seconds (a thread dump among other things). */
+    private final java.util.concurrent.Semaphore snapshots = new java.util.concurrent.Semaphore(2);
     /** Flight recording downloads at a time: each holds a worker and reads the JVM for as long as it takes. */
     private final java.util.concurrent.Semaphore jfrDownloads = new java.util.concurrent.Semaphore(2);
     /** Diagnostic commands running at a time, server-wide: some pause the JVM (a thread dump, a heap histogram). */
@@ -78,6 +82,7 @@ final class WebServer {
         this.auth = new Auth(cfg);
         this.policy = WritePolicy.of(cfg.allowOperations, cfg.allowAttributes);
         this.prometheus = cfg.metricsToken == null ? null : new Prometheus(cfg, targets);
+        this.dashboard = new Dashboard(targets);
         boolean loopback = Config.isLoopback(cfg.host);
         // DNS-rebinding guard: only when we are loopback-only or the operator listed names.
         this.enforceHost = loopback || !cfg.allowedHosts.isEmpty();
@@ -631,6 +636,10 @@ final class WebServer {
                 json(ex, 200, out);
                 return;
             }
+            if (seg.length == 1 && seg[0].equals("dashboard") && method.equals("GET")) {
+                json(ex, 200, Json.obj("vms", dashboard.rows()));
+                return;
+            }
             if (seg.length == 2 && seg[0].equals("vms") && seg[1].equals("connect") && method.equals("POST")) {
                 connectDynamic(ex, who);
                 return;
@@ -718,6 +727,15 @@ final class WebServer {
                 json(ex, 200, MBeans.tree(c.mbs));
             } else if (get && what.equals("mbean")) {
                 json(ex, 200, MBeans.detail(c.mbs, objectName(queryParam(ex.getRequestURI(), "name")), policy));
+            } else if (get && what.equals("notifications") && seg.length == 3) {
+                notificationStream(ex, id, c, who, objectName(queryParam(ex.getRequestURI(), "name")));
+            } else if (get && what.equals("values") && seg.length == 3) {
+                List<Watch.Item> items = Watch.parse(queryParam(ex.getRequestURI(), "q"));
+                // polled every few seconds, so bounded well below the stuck limit: a slow getter (the user picks the
+                // attribute) times out this poll only and never drops the connection everyone shares
+                json(ex, 200, JmxCalls.bounded(id, () -> Watch.read(c.mbs, items), Watch.CALL_MS, () -> { }));
+            } else if (get && what.equals("snapshot") && seg.length == 3) {
+                snapshot(ex, id, c);
             } else if (what.equals("jfr")) {
                 try {
                     jfr(ex, seg, get, c, who);
@@ -1070,7 +1088,7 @@ final class WebServer {
         requireJson(ex);
     }
 
-    private static ObjectName objectName(String s) {
+    static ObjectName objectName(String s) {
         if (s == null || s.isEmpty() || s.length() > 2000) {
             throw new IllegalArgumentException("a valid MBean name is required");
         }
@@ -1082,6 +1100,131 @@ final class WebServer {
             return n;
         } catch (MalformedObjectNameException e) {
             throw new IllegalArgumentException("malformed MBean name");
+        }
+    }
+
+    /**
+     * GET snapshot: a JSON file about the JVM to attach to a ticket, secrets replaced ({@link Snapshot}). A read, so
+     * viewers may (they see all of it on the other tabs); at most two are taken at once, each within
+     * {@link Snapshot#maxRequestMs}, and only from this app (same rule as a recording download).
+     */
+    private void snapshot(HttpExchange ex, String id, Targets.Conn c) throws Exception {
+        if (!downloadFromThisApp(ex)) {
+            // a GET that makes the JVM work for seconds (a thread dump pauses it): not for links on other sites
+            throw new Targets.TargetException(403, "snapshots start from the page itself", null);
+        }
+        if (!snapshots.tryAcquire()) {
+            throw new Targets.TargetException(429, "too many snapshots being taken; try again in a few seconds", null);
+        }
+        try {
+            Map<String, Object> vm = null;
+            for (Targets.Vm v : targets.list()) {
+                if (v.id().equals(id)) {
+                    vm = targets.describe(v);
+                }
+            }
+            Map<String, Object> snap = Snapshot.take(c, id, vm, () -> targets.drop(id, c));
+            byte[] body = Json.write(snap).getBytes(StandardCharsets.UTF_8);
+            String stamp = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"));
+            ex.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"jvm-" + id + "-" + stamp + ".json\"");
+            send(ex, 200, "application/json; charset=utf-8", body);
+        } finally {
+            snapshots.release();
+        }
+    }
+
+    /**
+     * GET notifications?name=...: a live stream of one MBean's notifications. A read (viewers may): one listener on
+     * the MBean for as long as the stream is open, removed when it ends. It takes one of the user's live stream slots.
+     * Events: {@code subscribed} once, then data events {notifications: [...], dropped: n, lost: n} and keep-alive comments;
+     * {@code lost} when the connection to the JVM goes.
+     */
+    private void notificationStream(HttpExchange ex, String id, Targets.Conn c, Principal who, ObjectName name) throws Exception {
+        if (!downloadFromThisApp(ex)) {
+            // it registers a listener on the JVM and takes one of the user's streams: not for links on other sites
+            throw new Targets.TargetException(403, "subscriptions start from the page itself", null);
+        }
+        Runnable stuck = () -> targets.drop(id, c);
+        Notifications.Subscription sub = new Notifications.Subscription();
+        String owner = takeStream(ex, who);
+        if (owner == null) {
+            return;
+        }
+        boolean subscribed = false;
+        javax.management.NotificationListener connListener = null;
+        try {
+            JmxCalls.bounded(id, () -> {
+                try {
+                    if (!c.mbs.isInstanceOf(name, javax.management.NotificationBroadcaster.class.getName())) {
+                        throw new Targets.TargetException(409, "this MBean sends no notifications", null);
+                    }
+                    c.mbs.addNotificationListener(name, sub, null, null);
+                } catch (InstanceNotFoundException e) {
+                    throw new Targets.TargetException(404, "no such MBean", null);
+                }
+                return null;
+            }, GcEvents.CALL_MS, stuck);
+            subscribed = true;
+            if (c.connector != null) {
+                connListener = sub.connectionListener();
+                c.connector.addConnectionNotificationListener(connListener, null, null);
+            }
+            sseHeaders(ex);
+            OutputStream out = ex.getResponseBody();
+            out.write(("event: subscribed\ndata: " + Json.write(Json.obj("name", name.getCanonicalName())) + "\n\n")
+                    .getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            long lastWrite = System.nanoTime();
+            long reported = 0;
+            while (true) {
+                List<String> batch;
+                try {
+                    batch = sub.next(1_000);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                if (sub.closed() || !targets.isCurrent(id, c)) {
+                    out.write(("event: lost\ndata: " + Json.write(Json.obj("error", "the connection to the JVM was closed"))
+                            + "\n\n").getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                    return;
+                }
+                long dropped = sub.dropped();
+                long lost = sub.lost();
+                String event = null;
+                if (!batch.isEmpty() || dropped + lost != reported) {
+                    // the notifications are JSON already (converted when they arrived, bounded per batch)
+                    event = "data: {\"notifications\":[" + String.join(",", batch) + "],\"dropped\":" + dropped
+                            + ",\"lost\":" + lost + "}\n\n";
+                    reported = dropped + lost;
+                } else if (System.nanoTime() - lastWrite > TimeUnit.SECONDS.toNanos(15)) {
+                    event = ": keep-alive\n\n"; // finds a browser that went away, keeps proxies from timing out
+                }
+                if (event != null) {
+                    out.write(event.getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                    lastWrite = System.nanoTime();
+                }
+            }
+        } catch (IOException e) {
+            if (!subscribed) {
+                throw e; // the subscribe call failed: an answer (502), not a stream
+            }
+            // browser went away
+        } finally {
+            if (connListener != null) {
+                try {
+                    c.connector.removeConnectionNotificationListener(connListener);
+                } catch (javax.management.ListenerNotFoundException ignored) {
+                    // never added
+                }
+            }
+            sub.stop();
+            if (subscribed) {
+                Notifications.removeLater(() -> c.mbs.removeNotificationListener(name, sub));
+            }
+            releaseStream(owner);
         }
     }
 
@@ -1115,35 +1258,62 @@ final class WebServer {
         streamsPerUser.computeIfPresent(owner, (k, v) -> v.decrementAndGet() <= 0 ? null : v);
     }
 
-    private void stream(HttpExchange ex, Targets.Conn c, Principal who) throws IOException {
+    /**
+     * Takes a live stream slot (the user's share and the server-wide limit) and returns its owner, or answers 429 and
+     * returns null. Give it back with {@link #releaseStream}.
+     */
+    private String takeStream(HttpExchange ex, Principal who) throws IOException {
         String owner = streamOwner(ex, who);
         if (!takeStreamSlot(owner)) {
-            json(ex, 429, Json.obj("error", "too many open live streams for you"));
-            return;
+            json(ex, 429, Json.obj("error", "too many open live streams for you (" + MAX_STREAMS_PER_USER
+                    + "): close a notification subscription or another tab"));
+            return null;
         }
         if (streams.incrementAndGet() > MAX_STREAMS) {
             streams.decrementAndGet();
             releaseStreamSlot(owner);
             json(ex, 429, Json.obj("error", "too many open live streams"));
+            return null;
+        }
+        return owner;
+    }
+
+    private void releaseStream(String owner) {
+        streams.decrementAndGet();
+        releaseStreamSlot(owner);
+    }
+
+    private static void sseHeaders(HttpExchange ex) throws IOException {
+        Headers h = ex.getResponseHeaders();
+        h.set("Content-Type", "text/event-stream; charset=utf-8");
+        h.set("Cache-Control", "no-cache");
+        h.set("X-Accel-Buffering", "no");
+        ex.sendResponseHeaders(200, 0);
+    }
+
+    private void stream(HttpExchange ex, Targets.Conn c, Principal who) throws IOException {
+        String owner = takeStream(ex, who);
+        if (owner == null) {
             return;
         }
+        GcEvents gc = null;
         try {
             int interval = cfg.intervalMs;
             String q = queryParam(ex.getRequestURI(), "interval");
             if (q != null && q.matches("\\d{3,5}")) {
                 interval = Math.max(500, Math.min(10_000, Integer.parseInt(q)));
             }
-            Headers h = ex.getResponseHeaders();
-            h.set("Content-Type", "text/event-stream; charset=utf-8");
-            h.set("Cache-Control", "no-cache");
-            h.set("X-Accel-Buffering", "no");
-            ex.sendResponseHeaders(200, 0);
+            sseHeaders(ex);
             OutputStream out = ex.getResponseBody();
+            // garbage collections as they happen, for the GC chart; without them (not HotSpot) the chart has GC time only
+            gc = GcEvents.subscribe(c, c.id, () -> targets.drop(c.id, c));
             while (true) {
                 String event;
                 boolean fatal = false;
                 try {
-                    event = "data: " + Json.write(Metrics.sample(c.mbs)) + "\n\n";
+                    Map<String, Object> sample = Metrics.sample(c.mbs);
+                    sample.put("gcEvents", gc == null ? null : gc.drain());
+                    event = "data: " + Json.write(sample) + "\n\n";
                 } catch (Exception e) {
                     event = "event: lost\ndata: " + Json.write(Json.obj("error", Targets.rootMessage(e))) + "\n\n";
                     fatal = true;
@@ -1164,8 +1334,10 @@ final class WebServer {
         } catch (IOException e) {
             // browser went away
         } finally {
-            streams.decrementAndGet();
-            releaseStreamSlot(owner);
+            if (gc != null) {
+                gc.close(c, c.id);
+            }
+            releaseStream(owner);
         }
     }
 

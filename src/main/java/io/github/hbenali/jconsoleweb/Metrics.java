@@ -174,6 +174,7 @@ final class Metrics {
             // not available over this connection
         }
         List<Object> rows = new ArrayList<>();
+        long cpuAt = System.currentTimeMillis();
         for (int i = 0; i < infos.length; i++) {
             ThreadInfo t = infos[i];
             if (t == null) {
@@ -203,8 +204,9 @@ final class Metrics {
         if (dead != null) {
             Arrays.stream(dead).forEach(deadlocked::add);
         }
+        // when the CPU times were read (between the page's two reads: the CPU % column), by this server's clock
         return Json.obj("threads", rows, "deadlocked", deadlocked, "cpuTime", cpu,
-                "peak", th.getPeakThreadCount());
+                "peak", th.getPeakThreadCount(), "ts", cpuAt);
     }
 
     private static Object nanosToMs(long ns) {

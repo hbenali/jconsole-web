@@ -10,6 +10,9 @@ import java.util.Properties;
 public final class Main {
     private Main() {}
 
+    /** Held here: java.util.logging keeps loggers weakly, so a level set on an unreferenced one can be lost. */
+    private static final java.util.logging.Logger NOTIFICATION_LOG = java.util.logging.Logger.getLogger("javax.management.remote.misc");
+
     static String version() {
         try (InputStream in = Main.class.getResourceAsStream("/version.properties")) {
             Properties p = new Properties();
@@ -68,6 +71,9 @@ public final class Main {
         if (!cfg.noSerialFilter && !SerialFilter.install()) {
             System.out.println("Note: a serial filter was already set (-Djdk.serialFilter); jconsole-web leaves it as it is.");
         }
+        // The JMX client logs a warning for every notification it cannot read (application classes, which the serial
+        // filter refuses): one subscription to a busy MBean would flood the log. The page counts them as not received.
+        NOTIFICATION_LOG.setLevel(java.util.logging.Level.SEVERE);
         // An RMI call to a JVM that stopped answering would otherwise wait forever, holding a worker thread. Both values
         // are read once, so they are set before the first RMI connection: responseTimeout bounds waiting for an answer on
         // an open connection (generous: heap dumps are slow), handshakeTimeout opening one to a frozen JVM. A JMX call

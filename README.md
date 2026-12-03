@@ -6,14 +6,21 @@
 
 **JConsole in your browser.** One jar, no dependencies, Java 17+. Monitor and manage JVMs over JMX from a web UI.
 
-- **Overview**: live heap, threads, classes and CPU charts (hover for values), uptime, GC totals.
+- **Overview**: live heap, threads, classes, CPU and garbage collection charts (hover for values), uptime, GC totals,
+  and the recent collections with their cause, pause and heap before/after (from HotSpot's GC notifications). Any
+  numeric MBean attribute can be charted here too (**Plot** on the MBeans tab; as a value or a rate per second).
 - **Memory**: every memory pool with usage bars and peaks; run a GC (opt-in).
-- **Threads**: sortable table with state filters and CPU time, stack trace per thread, deadlock detection, full thread dump, and **compare dumps**: 2 to 5 samples 0.5 to 5 s apart showing stuck threads (RUNNABLE/BLOCKED on the same frame every time, with their common stack), the hottest threads by CPU time in between, and threads blocked throughout.
-- **MBeans**: grouped tree (domain > type > ...) with filter, attributes (nested values folded), set attributes and invoke operations (opt-in).
+- **Threads**: sortable table with state filters, CPU time and CPU % since the last refresh (the busiest thread is named), stack trace per thread, deadlock detection, full thread dump, and **compare dumps**: 2 to 5 samples 0.5 to 5 s apart showing stuck threads (RUNNABLE/BLOCKED on the same frame every time, with their common stack), the hottest threads by CPU time in between (with their share of a core and stack), and threads blocked throughout.
+- **MBeans**: grouped tree (domain > type > ...) with filter, attributes (nested values folded), set attributes and invoke operations (opt-in),
+  and **notifications**: subscribe to any MBean that sends them and watch them arrive live.
   Long values and operation results are folded with Expand and Copy, and recognised formats are laid out: JSON, XML,
   JWT (decoded, not verified), Base64 text, `key=value` maps, query strings, class paths and lists, CSV/TSV as a table;
   stack traces and YAML are labelled; numbers that look like epoch milliseconds show the date on hover.
-- **VM summary**: VM, OS, JVM arguments, class path, system properties.
+- **VM summary**: VM, OS, JVM arguments, class path, system properties, and **Download snapshot**: one JSON file with
+  the summary, memory pools, threads, a thread dump, VM flags and heap layout for a support ticket, with values named
+  like passwords, tokens or keys, URL passwords and program arguments replaced.
+- **All JVMs**: one table for every JVM (this one, `--target`s, added connections, local JVMs already opened) with
+  heap, CPU, threads, deadlocks, GC time, uptime and trend lines, refreshed every 5 s.
 - **Flight Recorder** (opt-in): start, stop, download and close JFR recordings of any JVM, remote ones included; open
   the `.jfr` file in JDK Mission Control or with `jfr print`.
 - **Diagnostics**: run HotSpot diagnostic commands (what `jcmd` runs) on any JVM, remote ones included. Read-only ones
@@ -266,6 +273,10 @@ JMX URLs. Use TLS when it leaves your machine (`--tls-cert`/`--tls-key` or a rev
 - **Allowing users** by `--allowed-user` matches `preferred_username` or e-mail, which some identity providers let users
   edit; prefer `--allowed-group` or `--allowed-email-domain`.
 - Everything a signed-in viewer can read is what JMX exposes: system properties and JVM arguments of the target can contain secrets.
+  The snapshot file replaces the obvious ones (by name), not every secret a JVM can hold: read it before you share it.
+- **Notifications** are a read (viewers too): one listener on the MBean while the stream is open, removed when it
+  closes; it uses one of the user's live streams (4 per user, 16 in all). Notifications whose data uses application
+  classes are refused by the serial filter and counted as not received.
 
 ## Verifying a download
 

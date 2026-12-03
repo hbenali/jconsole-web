@@ -299,7 +299,7 @@ final class Prometheus {
      * ThreadMXBean.findDeadlockedThreads: a short stop of the JVM that walks the threads' locks, cheap enough once per
      * cache window. An operation, so a read-only JMX role is refused: then the series is left out.
      */
-    private static Number deadlocked(MBeanServerConnection mbs) throws IOException {
+    static Number deadlocked(MBeanServerConnection mbs) throws IOException {
         try {
             Object r = mbs.invoke(THREADING, "findDeadlockedThreads", null, null);
             return r == null ? 0 : r instanceof long[] ids ? ids.length : null;
@@ -311,7 +311,7 @@ final class Prometheus {
     }
 
     /** One attribute; null when the MBean or attribute is missing or refused. A broken connection is thrown. */
-    private static Object attr(MBeanServerConnection mbs, ObjectName on, String attribute) throws IOException {
+    static Object attr(MBeanServerConnection mbs, ObjectName on, String attribute) throws IOException {
         try {
             return mbs.getAttribute(on, attribute);
         } catch (IOException e) {
@@ -322,7 +322,7 @@ final class Prometheus {
     }
 
     /** The MBeans matching a pattern: at most {@link #MAX_NAMES}, in name order when the JVM sends a sane number. */
-    private static List<ObjectName> names(MBeanServerConnection mbs, ObjectName pattern) throws IOException {
+    static List<ObjectName> names(MBeanServerConnection mbs, ObjectName pattern) throws IOException {
         Set<ObjectName> found;
         try {
             found = mbs.queryNames(pattern, null);
@@ -364,7 +364,7 @@ final class Prometheus {
         return cut(n);
     }
 
-    private static Number part(Object usage, String key) {
+    static Number part(Object usage, String key) {
         if (usage instanceof CompositeData cd) {
             try {
                 return number(cd.get(key));
@@ -375,7 +375,7 @@ final class Prometheus {
         return null;
     }
 
-    private static Number number(Object o) {
+    static Number number(Object o) {
         if (o instanceof Long || o instanceof Integer || o instanceof Short || o instanceof Byte) {
             return (Number) o;
         }

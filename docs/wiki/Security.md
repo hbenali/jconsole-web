@@ -116,6 +116,29 @@ under another command's operation name (HotSpot always names one after the other
 whole server (429 beyond), each call is bounded like the Flight Recorder ones (a JVM that stops answering is
 disconnected), and the output is cut at 2 MiB.
 
+### Notifications, watched attributes, All JVMs and snapshots
+
+These are reads, for every signed-in user, and bounded like the rest:
+
+- **Notifications** (MBeans tab): a subscription is one listener on one MBean for as long as its stream is open, and
+  one of the user's live streams (4 per user, 16 on the server). Each notification is turned into JSON as it
+  arrives, with small limits (type and message length, 2000 values and 64 K characters of data); at most 256 wait to
+  be sent, the rest are counted as dropped. A notification whose data uses application classes is refused by the
+  serial filter and counted as not received (the JMX client's warning for it is silenced, so a busy MBean cannot
+  flood the log). The source is named only when it is an ObjectName.
+- **GC chart**: the Overview stream listens to the JVM's garbage collectors (HotSpot's GC notifications) while it
+  runs; at most 64 collections wait between two samples.
+- **Watched attributes** (Plot): one request reads up to 32 numbers, one `getAttributes` per MBean, within 10 s
+  (a JVM slower than that is disconnected); only numbers and booleans come back.
+- **All JVMs**: reads this JVM, the `--target`s, added connections and local JVMs that are already open; it never
+  attaches to a local JVM by itself. Like `/metrics`: its own call pool, 5 s per JVM, a JVM still stuck in an earlier
+  call is skipped, results cached 3 s with one collection at a time.
+- **Snapshot**: a GET that makes the JVM work (a thread dump pauses it), so like a recording download it must come
+  from the page itself (`Sec-Fetch-Site`, or a bearer token for scripts). At most two at once, 90 s each. System
+  properties and options named like passwords, secrets, tokens, credentials, API/private/access keys, cookies or
+  session ids are replaced, as are URL passwords and the program arguments in `sun.java.command`. This is a filter by
+  name, not a guarantee: read the file before sharing it.
+
 ### Token links
 
 The printed link is `http://host:port/#token=...`. The token is in the URL fragment, which is never sent to the server or a proxy, and the page removes it from the address bar before it signs in. `/?token=...` is not accepted.

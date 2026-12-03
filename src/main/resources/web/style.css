@@ -299,3 +299,33 @@ button.link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2p
 details.obj > .vbox-head { padding: .1rem 0; }
 .num-val.hint { text-decoration: underline dotted; cursor: help; }
 .offscreen { position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; }
+
+/* ---- GC chart, watched attributes, notifications, All JVMs ---- */
+details.panel { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); padding: .5rem .8rem; margin-top: 1rem; }
+details.panel > summary { font-weight: 600; }
+details.panel table { margin-top: .5rem; box-shadow: none; }
+#watchSection { margin-top: 1rem; }
+#watchSection > p { margin: 0 0 .6rem; }
+figure.watch figcaption { display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem; }
+.watch-actions { margin-left: auto; display: inline-flex; gap: .2rem; }
+button.small { min-height: 0; padding: .05rem .5rem; font-size: 12px; }
+.small-text { font-size: 12px; font-weight: normal; overflow-wrap: anywhere; }
+figure.watch .small-text { flex-basis: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.notif-table { margin-top: .4rem; }
+.notif-table { table-layout: fixed; }
+.notif-table th:nth-child(1) { width: 7rem; }
+.notif-table th:nth-child(2) { width: 22%; }
+.notif-table th:nth-child(3) { width: 22%; }
+.notif-table td { overflow-wrap: anywhere; }
+.notif-table td.notif-data { min-width: 0; }
+canvas.spark { width: 120px; height: 28px; display: block; }
+.spark-col { width: 132px; }
+.badge.dash-up { background: color-mix(in srgb, var(--c2) 22%, transparent); }
+.badge.dash-down { background: color-mix(in srgb, var(--danger) 22%, transparent); }
+#dashTable td.error { font-weight: 600; }
+@media (max-width: 700px) { .spark-col { display: none; } }
+#dashTable th, #dashTable td:nth-child(3) > div:first-child { white-space: nowrap; }
+#tab-threads .split { grid-template-columns: minmax(0, 1.4fr) minmax(280px, 1fr); }
+#threadTable td:nth-child(2) { overflow-wrap: anywhere; }
+@media (max-width: 900px) { #tab-threads .split { grid-template-columns: 1fr; } }
+#dashTable td:first-child { min-width: 11rem; }

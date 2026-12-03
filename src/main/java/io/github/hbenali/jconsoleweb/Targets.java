@@ -406,6 +406,16 @@ final class Targets {
         return open.containsKey(id);
     }
 
+    /** The open connection for the id, or null: never connects (nor attaches). */
+    Conn peek(String id) {
+        return open.get(id);
+    }
+
+    /** Whether {@code c} is still the connection cached for the id (false once it was dropped or replaced). */
+    boolean isCurrent(String id, Conn c) {
+        return open.get(id) == c;
+    }
+
     /** Close a connection and remove a browser-added target. */
     void close(String id) {
         dynamic.remove(id); // first: a connect finishing meanwhile sees the target is gone (remember())

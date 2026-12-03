@@ -32,12 +32,24 @@ final class Values {
      * MBean): a fresh budget per value would multiply the limit by the number of attributes.
      */
     static final class Budget {
-        private int nodes = MAX_NODES;
-        private long chars = MAX_CHARS;
+        private int nodes;
+        private long chars;
+        private final int maxString;
+
+        Budget() {
+            this(MAX_NODES, MAX_CHARS, MAX_STRING);
+        }
+
+        /** A smaller budget, for values that arrive many at a time (notifications on a live stream). */
+        Budget(int nodes, long chars, int maxString) {
+            this.nodes = nodes;
+            this.chars = chars;
+            this.maxString = maxString;
+        }
 
         /** The text, cut to the per-string limit, or null when the characters of this conversion are spent. */
         String text(String s) {
-            String c = s.length() > MAX_STRING ? s.substring(0, MAX_STRING) + "... (truncated)" : s;
+            String c = s.length() > maxString ? s.substring(0, maxString) + "... (truncated)" : s;
             chars -= c.length();
             return chars < 0 ? null : c;
         }

@@ -290,6 +290,7 @@ final class ThreadCompare {
                     Map<String, Object> m = entry(last);
                     m.put("cpuMs", d);
                     m.put("frame", top(last));
+                    m.put("frames", last.frames());
                     hot.add(m);
                 }
             }
@@ -300,6 +301,8 @@ final class ThreadCompare {
         out.put("common", common);
         out.put("ignored", ignored);
         out.put("cpuTime", cpuTime);
+        // wall time from the first sample to the last: CPU ms over it is the share of one core each hot thread used
+        out.put("elapsedMs", samples.isEmpty() ? 0 : samples.get(samples.size() - 1).at() - samples.get(0).at());
         out.put("stuckCount", stuck.size());
         out.put("stuck", new ArrayList<>(stuck.subList(0, Math.min(MAX_LISTED, stuck.size()))));
         out.put("blockedCount", blocked.size());
