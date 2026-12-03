@@ -40,6 +40,41 @@ An e-mail address counts only when the ID token says `email_verified: true` (abs
 
 With `--allow-write` an explicit `admin` / `viewer` in the users file wins over `--admin-user` for that name, also when LDAP accepted the password. Form/basic user names are reduced to one canonical form (outer spaces dropped, lower case, ASCII letters, digits and `. _ @ + -` only; anything else is refused), because a directory would bind `bob `, `BOB` or fullwidth `ｂｏｂ` as bob while missing bob's users-file role; `--admin-user` is compared in the same canonical form for them. Header and OIDC names match `--admin-user` exactly and `--allowed-user` ignoring ASCII letter case only (Unicode case mapping would turn e.g. the Kelvin sign U+212A into `k`). A form session follows the users file: a removed user, a new password or a new role applies on the next request. An LDAP session follows the users-file role the same way, and so does a cached basic-auth header.
 
+### Limiting writes
+
+`--allow-write` alone lets an admin invoke any MBean operation, including ones that stop the JVM or change its
+behaviour. List what is needed instead:
+
+    --allow-write \
+      --allow-operation 'java.lang:type=Memory#gc' \
+      --allow-operation 'com.example:type=Cache,*#clear*' \
+      --allow-attribute 'java.util.logging:type=Logging#*' \
+      --allow-operation 'jdk.management.jfr:type=FlightRecorder#startRecording' \
+      --allow-operation 'jdk.management.jfr:type=FlightRecorder#stopRecording' \
+      --allow-operation 'jdk.management.jfr:type=FlightRecorder#closeRecording' \
+      --allow-operation 'jdk.management.jfr:type=FlightRecorder#openStream'
+
+An entry is a JMX ObjectName pattern, `#`, and a case-sensitive name in which `*` is the only wildcard. With either
+list set, every write that no entry names is refused (403, audited as `write-denied`), and the MBean view marks those
+operations and attributes as not allowed. Running GC is `java.lang:type=Memory#gc`. Flight Recorder actions are
+checked as the operations they end in: `startRecording`, `stopRecording`, `closeRecording` and, for downloads,
+`openStream` on `jdk.management.jfr:type=FlightRecorder`. List those four rather than `FlightRecorder#*`: through
+the MBean view, `*` would also allow `copyTo` (which writes a file anywhere the monitored JVM's user can write) and
+`setConfiguration` with custom settings, around the limits below. In the environment give one entry per line
+(`JCONSOLE_WEB_ALLOW_OPERATION`), since ObjectName patterns contain commas.
+
+### Flight Recorder
+
+Recordings need `--allow-write` and an admin account, also to list or download them: a recording holds more than a
+viewer sees (environment variables, JVM arguments, stack traces, class names, sometimes data from events). A download
+copies a running recording, so it must come from the page itself: the browser's `Sec-Fetch-Site` must say
+`same-origin` (or `none`), and a request without that header needs a bearer token (scripts:
+`curl -H "Authorization: Bearer $TOKEN" .../api/vms/ID/jfr/REC/download`). At most two downloads run at a time, one
+takes at most 15 minutes, each call to the JVM's recorder at most a minute (a JVM that stops answering is
+disconnected and reconnected on the next request; at most 32 such calls wait at once, more get a 503), recordings over 4 GiB are refused, and a download that breaks off is a broken transfer,
+never a short file that looks complete. A recording started from the page always has a size limit (1-2048 MiB, default 250) and runs
+at most a day, with the JVM's predefined `default` or `profile` settings only.
+
 ### Token links
 
 The printed link is `http://host:port/#token=...`. The token is in the URL fragment, which is never sent to the server or a proxy, and the page removes it from the address bar before it signs in. `/?token=...` is not accepted.

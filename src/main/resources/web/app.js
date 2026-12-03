@@ -250,7 +250,7 @@
 
   function loadTab() {
     if (!state.vm) return;
-    const run = { overview: redraw, memory: loadMemory, threads: loadThreads, mbeans: loadMBeans, summary: loadSummary }[state.tab];
+    const run = { overview: redraw, memory: loadMemory, threads: loadThreads, mbeans: loadMBeans, summary: loadSummary, jfr: loadJfr }[state.tab];
     Promise.resolve(run()).catch((e) => banner(e.message));
   }
 
@@ -510,7 +510,7 @@
         } else {
           valCell.textContent = '(write-only)';
         }
-        if (a.editable && writable) {
+        if (a.editable && writable && a.allowed !== false) {
           const input = el('input', { value: a.readable && a.value != null && typeof a.value !== 'object' ? String(a.value) : '', 'aria-label': 'new value of ' + a.name });
           const msg = el('span', { class: 'muted' });
           const btn = el('button', { type: 'button', text: 'Set' });
@@ -533,6 +533,60 @@
   }
 
   const shortType = (t) => String(t).replace(/^java\.(lang|util)\./, '');
+
+  // ---- Flight Recorder ----------------------------------------------------
+
+  async function loadJfr() {
+    const d = await api(vmPath('jfr'));
+    const sel = $('jfrConfig'), keep = sel.value;
+    clear(sel);
+    for (const c of d.configurations) sel.append(el('option', { value: c, text: c }));
+    if (d.configurations.includes(keep)) sel.value = keep;
+    const allowed = d.allowed || {};
+    $('jfrForm').hidden = !d.available || allowed.start === false;
+    $('jfrNote').textContent = d.available ? JFR_NOTE : 'This JVM has no Flight Recorder (it needs a HotSpot JDK 11+ or 8u262+).';
+    const tb = $('jfrTable').tBodies[0];
+    clear(tb);
+    for (const r of d.recordings) tb.append(jfrRow(r, allowed));
+    if (!d.recordings.length) tb.append(el('tr', null, el('td', { colspan: '8', class: 'muted', text: 'No recordings.' })));
+  }
+
+  const JFR_NOTE = $('jfrNote').textContent;
+
+  function jfrRow(r, allowed) {
+    const actions = el('td', { class: 'row' });
+    let armed = null;
+    const act = async (action, btn) => {
+      btn.disabled = true;
+      try { await api(vmPath('jfr'), { method: 'POST', body: { action, id: r.id } }); await loadJfr(); }
+      catch (e) { banner(e.message); btn.disabled = false; armed = null; btn.classList.remove('danger'); if (action === 'close') btn.textContent = 'Close'; }
+    };
+    if (r.state === 'RUNNING' && allowed.stop !== false) {
+      const stop = el('button', { type: 'button', text: 'Stop' });
+      stop.addEventListener('click', () => act('stop', stop));
+      actions.append(stop);
+    }
+    if ((r.state === 'RUNNING' || r.state === 'STOPPED') && allowed.download !== false) {
+      actions.append(el('a', { class: 'button', href: 'api/' + vmPath('jfr/' + r.id + '/download'), download: state.vm + '-' + r.id + '.jfr', text: 'Download' }));
+    }
+    const close = el('button', { type: 'button', class: 'ghost', text: 'Close', hidden: allowed.close === false });
+    close.addEventListener('click', () => {
+      if (!armed) { // closing deletes the recording's data: ask for a second click
+        close.classList.add('danger'); close.textContent = 'Confirm close?';
+        armed = setTimeout(() => { armed = null; close.classList.remove('danger'); close.textContent = 'Close'; }, 5000);
+        return;
+      }
+      clearTimeout(armed);
+      act('close', close);
+    });
+    actions.append(close);
+    return el('tr', null,
+      el('td', { class: 'num', text: String(r.id) }), el('td', { text: r.name }), el('td', { text: r.state }),
+      el('td', { text: r.startTime ? new Date(r.startTime).toLocaleString() : '' }),
+      el('td', { class: 'num', text: r.durationSeconds ? dur(r.durationSeconds * 1000) : 'until stopped' }),
+      el('td', { class: 'num', text: bytes(r.size) }), el('td', { class: 'num', text: r.maxSize ? bytes(r.maxSize) : 'none' }),
+      actions);
+  }
 
   function renderOperations(box, mbean, ops, writable) {
     const list = el('div', { class: 'ops' });
@@ -566,7 +620,7 @@
 
   function opRow(mbean, o, writable) {
     const params = o.params.map(paramField);
-    const reason = !writable ? 'writes are disabled' : !o.invocable ? 'parameter types not supported' : '';
+    const reason = !writable ? 'writes are disabled' : o.allowed === false ? 'not in --allow-operation' : !o.invocable ? 'parameter types not supported' : '';
     const btn = el('button', { type: 'submit', class: 'primary', text: o.params.length ? 'Invoke' : 'Invoke now', disabled: !!reason });
     const note = el('span', { class: 'op-note', text: reason ? 'Cannot invoke: ' + reason : '' });
     const resHead = el('div', { class: 'op-result-head' });
@@ -684,7 +738,8 @@
     renderWho();
     $('signout').hidden = !state.info.canSignOut;
     $('connectBtn').hidden = !state.info.allowConnect;
-    $('gcBtn').hidden = !state.info.allowWrite;
+    $('gcBtn').hidden = !state.info.allowGc;
+    $('tabbtn-jfr').hidden = !state.info.allowWrite;
     const vms = await loadVms();
     let want = '';
     try { want = decodeURIComponent(location.hash.slice(1)); } catch (_) { /* malformed #fragment: ignore it */ }
@@ -707,17 +762,29 @@
     for (const b of tabBtns) { const on = b.dataset.tab === state.tab; b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; }
   }
   $('tabs').addEventListener('keydown', (e) => {
-    const i = tabBtns.indexOf(document.activeElement);
+    const shown = tabBtns.filter((b) => !b.hidden);
+    const i = shown.indexOf(document.activeElement);
     if (i < 0) return;
     let n = -1;
-    if (e.key === 'ArrowRight') n = (i + 1) % tabBtns.length;
-    else if (e.key === 'ArrowLeft') n = (i + tabBtns.length - 1) % tabBtns.length;
+    if (e.key === 'ArrowRight') n = (i + 1) % shown.length;
+    else if (e.key === 'ArrowLeft') n = (i + shown.length - 1) % shown.length;
     else if (e.key === 'Home') n = 0;
-    else if (e.key === 'End') n = tabBtns.length - 1;
+    else if (e.key === 'End') n = shown.length - 1;
     if (n < 0) return;
     e.preventDefault();
-    tabBtns[n].focus();
-    showTab(tabBtns[n].dataset.tab);
+    shown[n].focus();
+    showTab(shown[n].dataset.tab);
+  });
+  $('jfrForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = new FormData($('jfrForm'));
+    $('jfrMsg').textContent = 'Starting…';
+    try {
+      const r = await api(vmPath('jfr'), { method: 'POST', body: { action: 'start', name: f.get('name'), configuration: f.get('configuration'),
+        durationSeconds: Number(f.get('durationSeconds')), maxSizeMb: Number(f.get('maxSizeMb')) } });
+      $('jfrMsg').textContent = 'Recording ' + r.id + ' started';
+      await loadJfr();
+    } catch (err) { $('jfrMsg').textContent = err.message; }
   });
   $('tabs').addEventListener('click', (e) => { if (e.target.dataset && e.target.dataset.tab) showTab(e.target.dataset.tab); });
   $('threadRefresh').addEventListener('click', loadTab);

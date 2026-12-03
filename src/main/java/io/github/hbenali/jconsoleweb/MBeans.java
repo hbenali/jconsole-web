@@ -66,6 +66,11 @@ final class MBeans {
     }
 
     static Map<String, Object> detail(MBeanServerConnection c, ObjectName name) throws Exception {
+        return detail(c, name, WritePolicy.of(List.of(), List.of()));
+    }
+
+    /** {@code allowed} on attributes and operations: whether --allow-operation / --allow-attribute permit writing them. */
+    static Map<String, Object> detail(MBeanServerConnection c, ObjectName name, WritePolicy policy) throws Exception {
         MBeanInfo info = c.getMBeanInfo(name);
         List<String> readable = new ArrayList<>();
         for (MBeanAttributeInfo a : info.getAttributes()) {
@@ -104,6 +109,7 @@ final class MBeans {
             m.put("readable", a.isReadable());
             m.put("writable", a.isWritable());
             m.put("editable", a.isWritable() && Values.editable(a.getType()));
+            m.put("allowed", a.isWritable() && policy.maySet(name, a.getName()));
             m.put("value", values.get(a.getName()));
             m.put("error", errors.get(a.getName()));
             attrs.add(m);
@@ -117,7 +123,8 @@ final class MBeans {
                 simple &= Values.editable(p.getType());
             }
             ops.add(Json.obj("name", o.getName(), "returnType", o.getReturnType(), "description", desc(o, o.getName()),
-                    "params", params, "invocable", simple, "impact", impact(o.getImpact())));
+                    "params", params, "invocable", simple, "impact", impact(o.getImpact()),
+                    "allowed", policy.mayInvoke(name, o.getName())));
         }
         return Json.obj("name", name.getCanonicalName(), "className", info.getClassName(),
                 "description", info.getDescription(), "attributes", attrs, "operations", ops);

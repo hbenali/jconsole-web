@@ -61,6 +61,16 @@ public final class Main {
         if (!cfg.noSerialFilter && !SerialFilter.install()) {
             System.out.println("Note: a serial filter was already set (-Djdk.serialFilter); jconsole-web leaves it as it is.");
         }
+        // An RMI call to a JVM that stopped answering would otherwise wait forever, holding a worker thread. Both values
+        // are read once, so they are set before the first RMI connection: responseTimeout bounds waiting for an answer on
+        // an open connection (generous: heap dumps are slow), handshakeTimeout opening one to a frozen JVM. A JMX call
+        // may still take a few of these, since the JMX client retries once after an I/O error.
+        if (System.getProperty("sun.rmi.transport.tcp.responseTimeout") == null) {
+            System.setProperty("sun.rmi.transport.tcp.responseTimeout", "300000");
+        }
+        if (System.getProperty("sun.rmi.transport.tcp.handshakeTimeout") == null) {
+            System.setProperty("sun.rmi.transport.tcp.handshakeTimeout", "20000");
+        }
         Targets targets = new Targets(cfg);
         WebServer server = new WebServer(cfg, targets);
         server.start();

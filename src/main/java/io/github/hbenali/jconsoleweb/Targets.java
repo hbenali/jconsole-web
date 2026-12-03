@@ -389,6 +389,23 @@ final class Targets {
         }
     }
 
+    /**
+     * Drops this connection if it is still the one cached for the id (a newer one, made after another request found
+     * this one broken, stays), and closes it in the background: closing a connector to a JVM that stopped answering
+     * makes a remote call of its own, which would hold the caller for another RMI timeout.
+     */
+    void drop(String id, Conn c) {
+        if (c != null && open.remove(id, c) && c.connector != null) {
+            Thread t = new Thread(() -> closeQuietly(c), "jmx-close");
+            t.setDaemon(true);
+            t.start();
+        }
+    }
+
+    boolean isOpen(String id) {
+        return open.containsKey(id);
+    }
+
     /** Close a connection and remove a browser-added target. */
     void close(String id) {
         dynamic.remove(id); // first: a connect finishing meanwhile sees the target is gone (remember())

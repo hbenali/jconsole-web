@@ -60,6 +60,8 @@ final class Config {
     boolean insecureAnonymous;
     boolean noSerialFilter;
     final Set<String> connectAllowHosts = new HashSet<>();
+    final List<String> allowOperations = new ArrayList<>();
+    final List<String> allowAttributes = new ArrayList<>();
     String jmxPasswordFile;
     String oidcClientSecretFile;
 
@@ -87,7 +89,16 @@ final class Config {
                   --allow-connect      let admins open arbitrary JMX service URLs (rmi over jndi/rmi only)
                   --connect-allow-host H  with --allow-connect: only these target hosts (repeatable)
                   --no-serial-filter   do not restrict Java deserialization of data from monitored JVMs
-                  --allow-write        allow setting attributes, invoking operations, running GC
+                  --allow-write        allow setting attributes, invoking operations, running GC, Flight Recorder
+                  --allow-operation P  with --allow-write: only these operations, P = OBJECT-NAME-PATTERN#NAME,
+                                       e.g. java.lang:type=Memory#gc, com.example:type=Cache,*#clear*
+                                       (repeatable; in the environment one per line). Flight Recorder:
+                                       jdk.management.jfr:type=FlightRecorder#startRecording, ...#stopRecording,
+                                       ...#closeRecording, ...#openStream (download). Avoid FlightRecorder#*: it
+                                       includes copyTo, which writes files on the JVM's host
+                  --allow-attribute P  with --allow-write: only these attributes can be set (same form)
+                                       Either list makes the other strict too: with an operation list and
+                                       no attribute list, no attribute can be set.
 
             Authentication: --auth MODE (default token)
               token    one shared access token (--token, --token-file or env JCONSOLE_WEB_TOKEN;
@@ -137,6 +148,8 @@ final class Config {
             "oidc-issuer", "oidc-client-id", "oidc-client-secret-file", "oidc-scopes", "oidc-user-claim", "oidc-group-claim");
     private static final List<String> ENV_LISTS = List.of("allowed-host", "allowed-origin", "target", "trusted-proxy",
             "admin-user", "allowed-user", "allowed-email-domain", "allowed-group", "connect-allow-host");
+    /** Lists whose items contain commas themselves (ObjectName patterns): one item per line. */
+    private static final List<String> ENV_LINE_LISTS = List.of("allow-operation", "allow-attribute");
 
     /** "/" or "" means the root; otherwise a clean "/a/b" prefix. Refuses anything that could break a URL or cookie. */
     static String normalizeBasePath(String v) {
@@ -182,6 +195,20 @@ final class Config {
             String v = env.get(envName(o));
             if (v != null) {
                 for (String item : v.split("[,\\n]")) {
+                    if (!item.isBlank()) {
+                        out.add("--" + o + "=" + item.strip());
+                    }
+                }
+            }
+        }
+        for (String o : ENV_LINE_LISTS) {
+            String v = env.get(envName(o));
+            if (v != null) {
+                if (v.isBlank()) {
+                    // an empty allowlist would mean "no list": every write allowed. Say so instead.
+                    throw new IllegalArgumentException(envName(o) + " is set but empty");
+                }
+                for (String item : v.split("\\n")) {
                     if (!item.isBlank()) {
                         out.add("--" + o + "=" + item.strip());
                     }
@@ -261,6 +288,8 @@ final class Config {
                         case "--ldap-dn-template" -> c.ldapDnTemplate = val;
                         case "--auth-header" -> c.authHeader = val;
                         case "--trusted-proxy" -> c.trustedProxies.add(val);
+                        case "--allow-operation" -> c.allowOperations.add(val.strip());
+                        case "--allow-attribute" -> c.allowAttributes.add(val.strip());
                         case "--admin-user" -> c.adminUsers.add(val);
                         case "--allowed-user" -> c.allowedUsers.add(Auth.foldAscii(val));
                         case "--allowed-email-domain" -> c.allowedEmailDomains.add(val.toLowerCase(Locale.ROOT));
@@ -347,6 +376,11 @@ final class Config {
         if (ldapUrl != null || ldapDnTemplate != null) {
             Ldap.validate(ldapUrl, ldapDnTemplate);
         }
+        if ((!allowOperations.isEmpty() || !allowAttributes.isEmpty()) && !allowWrite) {
+            throw new IllegalArgumentException("--allow-operation and --allow-attribute need --allow-write: they choose "
+                    + "which writes it permits");
+        }
+        WritePolicy.of(allowOperations, allowAttributes); // refuses bad entries at start
         for (String p : trustedProxies) {
             // every mode: a trusted proxy's X-Forwarded-For picks the throttle key, in header mode also the user
             if (Cidr.parse(p).tooWide()) {

@@ -44,6 +44,7 @@
   <button role="tab" data-tab="threads">Threads</button>
   <button role="tab" data-tab="mbeans">MBeans</button>
   <button role="tab" data-tab="summary">VM Summary</button>
+  <button role="tab" data-tab="jfr" hidden>Flight Recorder</button>
 </div></nav>
 
 <main id="main" tabindex="-1">
@@ -103,6 +104,19 @@
 
   <section id="tab-summary" hidden>
     <div id="summaryBody"></div>
+  </section>
+
+  <section id="tab-jfr" hidden>
+    <form id="jfrForm" class="row" autocomplete="off">
+      <label>Name <input name="name" value="jconsole-web" maxlength="64" required pattern="[A-Za-z0-9 ._\-]{1,64}"></label>
+      <label>Settings <select name="configuration" id="jfrConfig"></select></label>
+      <label>Duration (s, 0 = until stopped) <input name="durationSeconds" type="number" min="0" max="86400" value="0" required></label>
+      <label>Max size (MiB) <input name="maxSizeMb" type="number" min="1" max="2048" value="250" required></label>
+      <button type="submit">Start recording</button>
+      <span id="jfrMsg" class="muted" role="status"></span>
+    </form>
+    <p id="jfrNote" class="muted">Recordings run inside the selected JVM. A running recording is downloaded from a copy and keeps running; open the .jfr file in JDK Mission Control or with <code>jfr print</code>.</p>
+    <table id="jfrTable"><thead><tr><th class="num">ID</th><th>Name</th><th>State</th><th>Started</th><th class="num">Duration</th><th class="num">Size</th><th class="num">Max size</th><th>Actions</th></tr></thead><tbody></tbody></table>
   </section>
 </main>
 <footer>jconsole-web <span id="ver"></span> &middot; by <a href="https://github.com/hbenali" target="_blank" rel="noopener noreferrer">Houssem Ben Ali</a> &middot; <a href="https://github.com/hbenali/jconsole-web" target="_blank" rel="noopener noreferrer">source</a> &middot; MIT</footer>

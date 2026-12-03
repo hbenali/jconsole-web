@@ -11,6 +11,8 @@
 - **Threads**: sortable table with state filters and CPU time, stack trace per thread, deadlock detection, full thread dump.
 - **MBeans**: grouped tree (domain > type > ...) with filter, attributes (nested values folded), set attributes and invoke operations (opt-in).
 - **VM summary**: VM, OS, JVM arguments, class path, system properties.
+- **Flight Recorder** (opt-in): start, stop, download and close JFR recordings of any JVM, remote ones included; open
+  the `.jfr` file in JDK Mission Control or with `jfr print`.
 - Local JVMs of the same user (Attach API), remote JMX over RMI, or the JVM running jconsole-web itself.
 - Light, dark or system theme (switch in the header, remembered per browser), keyboard accessible (WCAG 2.1 AA / RGAA oriented), responsive down to phones.
 - Sign-in: shared token, none, HTTP Basic, form, reverse-proxy header, OpenID Connect, LDAP.
@@ -71,7 +73,9 @@ Local JVMs need nothing: jconsole-web attaches and starts the management agent i
 | `-t, --target NAME=URL` | remote JMX target (repeatable); `--jmx-user` + env `JCONSOLE_WEB_JMX_PASSWORD` |
 | `--no-local`, `--no-self` | hide local JVMs / the own JVM |
 | `--allow-connect` | let signed-in admins type any JMX URL in the UI |
-| `--allow-write` | allow setting attributes, invoking operations and GC (**off by default**) |
+| `--allow-write` | allow setting attributes, invoking operations, GC and Flight Recorder (**off by default**) |
+| `--allow-operation P` | with `--allow-write`: only these operations, `P` = `OBJECT-NAME-PATTERN#NAME` (`*` in the name matches anything), e.g. `java.lang:type=Memory#gc`, `com.example:type=Cache,*#clear*`; repeatable, one per line in the environment |
+| `--allow-attribute P` | with `--allow-write`: only these attributes can be set (same form). With either list, writes outside the lists are refused |
 | `--auth MODE` | `token` (default), `none`, `basic`, `form`, `header`, `oidc` |
 | `--public-url URL` | external URL (needed for `oidc`; `https` makes cookies `Secure`) |
 | `--base-path PATH` | serve under a URL prefix such as `/jconsole` (default `/`); for a proxy that does not strip the prefix. With `oidc`, `--public-url` must end with it (checked at start) |

@@ -198,6 +198,19 @@ class TargetsTest {
         assertFalse(t.hasCredentials(id), "the browser's JMX password must not outlive its target");
     }
 
+    @Test
+    void droppingAStuckConnectionLeavesANewerOneAlone() throws Exception {
+        int port = jmxServer();
+        Targets t = targets("--target", "a=" + url(port));
+        Targets.Conn old = t.get("t0");
+        t.drop("t0", old);
+        Targets.Conn fresh = t.get("t0");
+        assertTrue(fresh != old, "a new connection after the drop");
+        t.drop("t0", old); // a late drop for the old, stuck connection
+        assertTrue(t.isOpen("t0"), "the newer connection stays");
+        assertTrue(t.get("t0") == fresh);
+    }
+
     /** A real, unauthenticated JMX connector server on a free port. */
     private int jmxServer() throws Exception {
         int port;

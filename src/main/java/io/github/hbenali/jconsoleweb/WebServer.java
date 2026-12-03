@@ -43,6 +43,10 @@ final class WebServer {
     private final Auth auth;
     private final Map<String, byte[]> assets = new ConcurrentHashMap<>();
     private final AtomicInteger streams = new AtomicInteger();
+    /** Which writes --allow-write permits (--allow-operation / --allow-attribute). */
+    private final WritePolicy policy;
+    /** Flight recording downloads at a time: each holds a worker and reads the JVM for as long as it takes. */
+    private final java.util.concurrent.Semaphore jfrDownloads = new java.util.concurrent.Semaphore(2);
     /** Open live streams per user (or per client address where all share one identity), see {@link #streamOwner}. */
     private final Map<String, AtomicInteger> streamsPerUser = new ConcurrentHashMap<>();
     private static final int MAX_STREAMS_PER_USER = 4;
@@ -60,6 +64,7 @@ final class WebServer {
         this.cfg = cfg;
         this.targets = targets;
         this.auth = new Auth(cfg);
+        this.policy = WritePolicy.of(cfg.allowOperations, cfg.allowAttributes);
         boolean loopback = Config.isLoopback(cfg.host);
         // DNS-rebinding guard: only when we are loopback-only or the operator listed names.
         this.enforceHost = loopback || !cfg.allowedHosts.isEmpty();
@@ -130,6 +135,7 @@ final class WebServer {
     // ---- request entry ----------------------------------------------------
 
     private void handle(HttpExchange ex) throws IOException {
+        boolean aborted = false;
         try {
             securityHeaders(ex.getResponseHeaders());
             if (ex.getRequestURI().getRawPath().equals("/healthz")) {
@@ -146,6 +152,10 @@ final class WebServer {
                 return;
             }
             route(ex);
+        } catch (AbortResponse a) {
+            // no ex.close(): that would end the body properly. The server drops the connection instead.
+            aborted = true;
+            throw a;
         } catch (Throwable t) {
             try {
                 text(ex, 500, "internal error");
@@ -153,7 +163,9 @@ final class WebServer {
                 // response already started
             }
         } finally {
-            ex.close();
+            if (!aborted) {
+                ex.close();
+            }
         }
     }
 
@@ -533,6 +545,7 @@ final class WebServer {
         try {
             if (seg.length == 1 && seg[0].equals("info") && method.equals("GET")) {
                 json(ex, 200, Json.obj("version", Main.version(), "allowWrite", cfg.allowWrite && who.admin(),
+                        "allowGc", cfg.allowWrite && who.admin() && policy.mayInvoke(MEMORY, "gc"),
                         "allowConnect", cfg.allowConnect && who.admin(), "intervalMs", cfg.intervalMs,
                         "user", who.name(), "auth", auth.mode, "canSignOut", auth.canSignOut()));
                 return;
@@ -627,18 +640,30 @@ final class WebServer {
             } else if (get && what.equals("mbeans")) {
                 json(ex, 200, MBeans.tree(c.mbs));
             } else if (get && what.equals("mbean")) {
-                json(ex, 200, MBeans.detail(c.mbs, objectName(queryParam(ex.getRequestURI(), "name"))));
+                json(ex, 200, MBeans.detail(c.mbs, objectName(queryParam(ex.getRequestURI(), "name")), policy));
+            } else if (what.equals("jfr")) {
+                try {
+                    jfr(ex, seg, get, c, who);
+                } catch (NoClassDefFoundError e) {
+                    // a jlink'ed runtime without the jdk.management.jfr module
+                    json(ex, 501, Json.obj("error", "this jconsole-web runs on a Java without the jdk.management.jfr module"));
+                }
             } else if (post && what.equals("gc")) {
+                requireListed(ex, who, id, policy.mayInvoke(MEMORY, "gc"), "--allow-operation", "java.lang:type=Memory#gc");
                 audit(ex, who, "write", "vm=" + id + " action=gc");
                 Metrics.gc(c.mbs);
                 json(ex, 200, Json.obj("ok", true));
             } else if (post && what.equals("attribute")) {
                 Map<String, Object> b = jsonBody(ex);
+                requireListed(ex, who, id, policy.maySet(objectName(str(b, "name")), String.valueOf(str(b, "attribute"))),
+                        "--allow-attribute", str(b, "name") + "#" + str(b, "attribute"));
                 audit(ex, who, "write", "vm=" + id + " action=set-attribute mbean=" + str(b, "name") + " attribute=" + str(b, "attribute"));
                 Object v = MBeans.setAttribute(c.mbs, objectName(str(b, "name")), str(b, "attribute"), b.get("value"));
                 json(ex, 200, Json.obj("value", v));
             } else if (post && what.equals("invoke")) {
                 Map<String, Object> b = jsonBody(ex);
+                requireListed(ex, who, id, policy.mayInvoke(objectName(str(b, "name")), String.valueOf(str(b, "operation"))),
+                        "--allow-operation", str(b, "name") + "#" + str(b, "operation"));
                 audit(ex, who, "write", "vm=" + id + " action=invoke mbean=" + str(b, "name") + " operation=" + str(b, "operation"));
                 Object r = MBeans.invoke(c.mbs, objectName(str(b, "name")), str(b, "operation"),
                         b.get("signature") instanceof List<?> l ? l : null, b.get("params") instanceof List<?> l ? l : null);
@@ -651,13 +676,172 @@ final class WebServer {
         } catch (SecurityException e) {
             json(ex, 403, Json.obj("error", "the JVM denied this: " + e.getMessage()));
         } catch (IOException e) {
-            targets.drop(id);
+            targets.drop(id, c); // this connection: a newer one made meanwhile stays
             json(ex, 502, Json.obj("error", "connection to the JVM lost: " + Targets.rootMessage(e)));
-        } catch (IllegalArgumentException | Json.ParseException e) {
-            throw e;
+        } catch (IllegalArgumentException | Json.ParseException | Targets.TargetException | AbortResponse e) {
+            throw e; // 400, or the status the check chose (403, 404, 409, 413, 429); an abort drops the connection
+        } catch (java.lang.reflect.UndeclaredThrowableException e) {
+            IOException io = Jfr.ioCause(e);
+            if (io != null) { // an MXBean proxy method without "throws IOException"
+                targets.drop(id, c);
+                json(ex, 502, Json.obj("error", "connection to the JVM lost: " + Targets.rootMessage(io)));
+            } else {
+                json(ex, 500, Json.obj("error", Targets.rootMessage(e)));
+            }
         } catch (Exception e) {
             json(ex, 500, Json.obj("error", Targets.rootMessage(e)));
         }
+    }
+
+    private static final ObjectName MEMORY = objectName("java.lang:type=Memory");
+
+    /** Refuses (403, audited) a write that --allow-operation / --allow-attribute does not list. */
+    private void requireListed(HttpExchange ex, Principal who, String vm, boolean listed, String option, String what)
+            throws Targets.TargetException {
+        if (!listed) {
+            audit(ex, who, "write-denied", "vm=" + vm + " target=" + what + " reason=not in " + option);
+            throw new Targets.TargetException(403, what + " is not in " + option, null);
+        }
+    }
+
+    /**
+     * Flight Recorder: GET jfr (list), POST jfr {action: start|stop|close}, GET jfr/ID/download. Admins only, and only
+     * with --allow-write: recordings are actions on the JVM, and their data (environment, arguments, stack traces) is
+     * more than a viewer sees. Each action is checked against --allow-operation as the MBean operation it ends in.
+     */
+    private void jfr(HttpExchange ex, String[] seg, boolean get, Targets.Conn c, Principal who) throws Exception {
+        if (!cfg.allowWrite) {
+            throw new Targets.TargetException(403, "Flight Recorder needs --allow-write", null);
+        }
+        requireAdmin(who);
+        String vm = seg[1];
+        Runnable stuck = () -> targets.drop(vm, c); // a JVM that stopped answering: the next request reconnects
+        if (get && seg.length == 3) {
+            Map<String, Object> out = new LinkedHashMap<>(Jfr.bounded(() -> Jfr.list(c.mbs), stuck));
+            // what --allow-operation permits here, so the page shows only the controls that will work
+            out.put("allowed", Json.obj("start", policy.mayInvoke(Jfr.NAME, "startRecording"),
+                    "stop", policy.mayInvoke(Jfr.NAME, "stopRecording"), "close", policy.mayInvoke(Jfr.NAME, "closeRecording"),
+                    "download", policy.mayInvoke(Jfr.NAME, "openStream")));
+            json(ex, 200, out);
+            return;
+        }
+        if (get && seg.length == 5 && seg[3].matches("\\d{1,18}") && seg[4].equals("download")) {
+            jfrDownload(ex, vm, Long.parseLong(seg[3]), c, who);
+            return;
+        }
+        if (get || seg.length != 3) {
+            json(ex, 404, Json.obj("error", "not found"));
+            return;
+        }
+        Map<String, Object> b = jsonBody(ex);
+        String action = String.valueOf(b.get("action"));
+        String op = switch (action) {
+            case "start" -> "startRecording";
+            case "stop" -> "stopRecording";
+            case "close" -> "closeRecording";
+            default -> throw new IllegalArgumentException("action: start, stop or close");
+        };
+        requireListed(ex, who, vm, policy.mayInvoke(Jfr.NAME, op), "--allow-operation", Jfr.MBEAN + "#" + op);
+        if (action.equals("start")) {
+            String name = str(b, "name");
+            String config = str(b, "configuration");
+            long duration = longIn(b, "durationSeconds", 0);
+            long maxMb = longIn(b, "maxSizeMb", Jfr.DEFAULT_MAX_MB);
+            long rid;
+            try {
+                rid = Jfr.bounded(() -> Jfr.start(c.mbs, name, config, duration, maxMb), stuck); // validates first
+            } catch (IOException e) {
+                // timed out or cut off: the JVM may have started the recording all the same (it shows in the list)
+                audit(ex, who, "write", "vm=" + vm + " action=jfr-start outcome=unknown reason=" + Targets.rootMessage(e));
+                throw e;
+            }
+            audit(ex, who, "write", "vm=" + vm + " action=jfr-start recording=" + rid + " configuration=" + config
+                    + " duration=" + duration + "s maxSize=" + maxMb + "MB");
+            json(ex, 200, Json.obj("id", rid));
+            return;
+        }
+        if (b.get("id") == null) {
+            throw new IllegalArgumentException("id: the recording");
+        }
+        long rid = longIn(b, "id", -1);
+        audit(ex, who, "write", "vm=" + vm + " action=jfr-" + action + " recording=" + rid);
+        Jfr.bounded(() -> {
+            if (action.equals("stop")) {
+                Jfr.stop(c.mbs, rid);
+            } else {
+                Jfr.close(c.mbs, rid);
+            }
+            return null;
+        }, stuck);
+        json(ex, 200, Json.obj("ok", true));
+    }
+
+    /**
+     * Whether a download request comes from this app. A download is a GET with an effect on the JVM (it copies a
+     * running recording), so a link or an image on another site must not start one: browsers say where a request
+     * comes from with Sec-Fetch-Site; a request without it is accepted only with a bearer token, which browsers never
+     * add on their own (Basic credentials and cookies they do).
+     */
+    private boolean downloadFromThisApp(HttpExchange ex) {
+        if (!sameOrigin(ex)) {
+            return false;
+        }
+        String site = ex.getRequestHeaders().getFirst("Sec-Fetch-Site");
+        if (site != null) {
+            return site.equals("same-origin") || site.equals("none");
+        }
+        String a = ex.getRequestHeaders().getFirst("Authorization");
+        return a != null && a.regionMatches(true, 0, "Bearer ", 0, 7);
+    }
+
+    /** Thrown after the status is sent: the connection is dropped so the client sees a broken, not a short, body. */
+    static final class AbortResponse extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        AbortResponse(Throwable cause) {
+            super(cause);
+        }
+    }
+
+    private void jfrDownload(HttpExchange ex, String vm, long rid, Targets.Conn c, Principal who) throws Exception {
+        if (!downloadFromThisApp(ex)) {
+            audit(ex, who, "write-denied", "vm=" + vm + " action=jfr-download reason=cross-site");
+            throw new Targets.TargetException(403, "downloads start from the page itself", null);
+        }
+        requireListed(ex, who, vm, policy.mayInvoke(Jfr.NAME, "openStream"), "--allow-operation", Jfr.MBEAN + "#openStream");
+        if (!jfrDownloads.tryAcquire()) {
+            throw new Targets.TargetException(429, "too many recording downloads at once", null);
+        }
+        try (Jfr.Download d = Jfr.open(c.mbs, rid, () -> targets.drop(vm, c))) {
+            audit(ex, who, "jfr-download", "vm=" + vm + " recording=" + rid);
+            ex.getResponseHeaders().set("Content-Type", "application/octet-stream");
+            ex.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"" + vm + "-" + rid + ".jfr\"");
+            ex.sendResponseHeaders(200, 0);
+            OutputStream out = ex.getResponseBody();
+            try {
+                for (byte[] b = d.next(); b != null; b = d.next()) {
+                    out.write(b);
+                }
+                out.close(); // the end of the body: only after the whole recording
+            } catch (IOException | RuntimeException e) {
+                audit(ex, who, "jfr-download-failed", "vm=" + vm + " recording=" + rid + " reason=" + Targets.rootMessage(e));
+                throw new AbortResponse(e);
+            }
+        } finally {
+            jfrDownloads.release();
+        }
+    }
+
+    /** A whole number from a JSON body, or the default when absent; anything else is a 400. */
+    private static long longIn(Map<String, Object> b, String key, long dflt) {
+        Object v = b.get(key);
+        if (v == null) {
+            return dflt;
+        }
+        if (v instanceof Number n && n.doubleValue() == Math.rint(n.doubleValue()) && Math.abs(n.doubleValue()) < 1e15) {
+            return n.longValue();
+        }
+        throw new IllegalArgumentException(key + ": a whole number");
     }
 
     private void requireAdmin(Principal who) throws Targets.TargetException {
@@ -786,7 +970,7 @@ final class WebServer {
                 } catch (Exception e) {
                     event = "event: lost\ndata: " + Json.write(Json.obj("error", Targets.rootMessage(e))) + "\n\n";
                     fatal = true;
-                    targets.drop(c.id);
+                    targets.drop(c.id, c);
                 }
                 out.write(event.getBytes(StandardCharsets.UTF_8));
                 out.flush();
