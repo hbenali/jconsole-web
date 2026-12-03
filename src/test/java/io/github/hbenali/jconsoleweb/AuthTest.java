@@ -551,4 +551,136 @@ class AuthTest {
         assertFalse(auth.verifyPassword("BOB", "not-the-file-password", "10.0.0.1").admin(),
                 "BOB is bob: the viewer role must not be dodged by changing the letter case");
     }
+
+    @Test
+    void ldapSignInWithSpacesOrLookalikeLettersCannotDodgeTheViewerRole() throws Exception {
+        // a directory normalizes the bind DN (drops outer spaces, folds NBSP and fullwidth letters), so each of these
+        // binds as bob; the users-file role must still apply or the name must be refused
+        Path f = usersFile(); // bob is a viewer here
+        List<String> a = new ArrayList<>(List.of("-p", "0", "--no-local", "--auth", "form", "--users-file", f.toString(),
+                "--ldap-url", "ldaps://ldap.example.org", "--ldap-dn-template", "uid={0},dc=example,dc=org", "--allow-write"));
+        Config cfg = Config.parse(a.toArray(new String[0]), Map.of());
+        cfg.validate();
+        Auth auth = new Auth(cfg);
+        auth.ldap = new Ldap("ldaps://ldap.example.org", "uid={0},dc=example,dc=org") {
+            @Override
+            boolean bind(String user, char[] password) {
+                return true;
+            }
+        };
+        for (String variant : List.of("bob ", " bob", "bob\u00a0", "\uff42\uff4f\uff42", "bob\t", "b\u200bob")) {
+            Auth.Principal p;
+            try {
+                p = auth.verifyPassword(variant, "not-the-file-password", "10.0.0.1");
+            } catch (Auth.AuthException e) {
+                continue; // refused: fine
+            }
+            assertFalse(p.admin(), "'" + variant + "' must not get admin: bob is a viewer in the users file");
+            assertEquals("bob", p.name(), "one account, one name (throttle keys, audit, --admin-user)");
+        }
+    }
+
+    @Test
+    void adminUserListIsCaseInsensitiveLikeEveryOtherNameCheck() throws Exception {
+        List<String> a = new ArrayList<>(List.of("-p", "0", "--no-local", "--auth", "form", "--ldap-url", "ldaps://ldap.example.org",
+                "--ldap-dn-template", "uid={0},dc=example,dc=org", "--allow-write", "--admin-user", "Carol"));
+        Config cfg = Config.parse(a.toArray(new String[0]), Map.of());
+        cfg.validate();
+        Auth auth = new Auth(cfg);
+        auth.ldap = new Ldap("ldaps://ldap.example.org", "uid={0},dc=example,dc=org") {
+            @Override
+            boolean bind(String user, char[] password) {
+                return true;
+            }
+        };
+        assertTrue(auth.verifyPassword("carol", "whatever-pass", "10.0.0.2").admin());
+        assertTrue(auth.verifyPassword("CAROL", "whatever-pass", "10.0.0.2").admin());
+        assertFalse(auth.verifyPassword("dave", "whatever-pass", "10.0.0.3").admin());
+    }
+
+    @Test
+    void oidcNamesAreNotUnicodeCaseFoldedIntoAnAllowedOrAdminName() throws Exception {
+        // KELVIN SIGN U+212A lower-cases (Locale.ROOT) to ASCII 'k': "\u212Aate" is another account than kate
+        FakeIdp idp = idpAt("--allowed-user", "kate", "--allow-write", "--admin-user", "kate");
+        try {
+            idp.claims.put("preferred_username", "\u212Aate");
+            assertEquals(403, oidcCallback(idp, "good-code", false).statusCode(), "not on the allow-list");
+            idp.claims.put("preferred_username", "Kate");
+            HttpResponse<String> ok = oidcCallback(idp, "good-code", false);
+            assertEquals(200, ok.statusCode(), "ASCII letter case still does not matter for --allowed-user");
+        } finally {
+            idp.srv.stop(0);
+        }
+        tearDown();
+        idp = idpAt("--oidc-allow-any", "--allow-write", "--admin-user", "kate");
+        try {
+            idp.claims.put("preferred_username", "\u212Aate");
+            HttpResponse<String> r = oidcCallback(idp, "good-code", false);
+            assertEquals(200, r.statusCode());
+            assertTrue(get("/api/info", "Cookie", cookieOf(r)).body().contains("\"allowWrite\":false"),
+                    "\\u212Aate must not match --admin-user kate");
+            idp.claims.put("preferred_username", "kate");
+            r = oidcCallback(idp, "good-code", false);
+            assertTrue(get("/api/info", "Cookie", cookieOf(r)).body().contains("\"allowWrite\":true"));
+        } finally {
+            idp.srv.stop(0);
+        }
+    }
+
+    @Test
+    void formModeRefusesAnAdminUserThatCanNeverMatch() {
+        Config cfg = Config.parse(new String[] {"-p", "0", "--no-local", "--auth", "form", "--ldap-url", "ldaps://ldap.example.org",
+                "--ldap-dn-template", "uid={0},dc=example,dc=org", "--allow-write", "--admin-user", "Bob Smith"}, Map.of());
+        assertThrows(IllegalArgumentException.class, cfg::validate);
+    }
+
+    @Test
+    void headerModeMatchesAdminUserExactly() throws Exception {
+        Config cfg = Config.parse(new String[] {"-p", "0", "--no-local", "--auth", "header", "--trusted-proxy", "127.0.0.1/32",
+                "--allow-write", "--admin-user", "bob"}, Map.of());
+        cfg.validate();
+        Auth auth = new Auth(cfg);
+        InetAddress proxy = InetAddress.getByName("127.0.0.1");
+        com.sun.net.httpserver.Headers h = new com.sun.net.httpserver.Headers();
+        h.add("X-Forwarded-User", "bob");
+        assertTrue(auth.fromHeader(proxy, h).admin());
+        h.set("X-Forwarded-User", "Bob"); // may be another account upstream: no case folding for --admin-user
+        assertFalse(auth.fromHeader(proxy, h).admin());
+    }
+
+    @Test
+    void usersFileRefusesNamesThatCannotBeTyped() throws Exception {
+        Path f = tmp.resolve("odd-users");
+        String h = Passwords.hash("bob-password-1".toCharArray());
+        for (String name : List.of("bob smith", "\uff42\uff4f\uff42", "bob\u00a0x", "DOMAIN\\bob")) {
+            Files.writeString(f, name + ":" + h + ":viewer\n");
+            assertThrows(IllegalArgumentException.class, () -> new UserStore(f.toString()), name);
+        }
+        Files.writeString(f, " Bob :" + h + ":viewer\n");
+        assertFalse(new UserStore(f.toString()).find("BOB").admin(), "outer spaces and case are folded on load");
+    }
+
+    @Test
+    void oidcConfiguredUserClaimHasNoFallbackToASelfChosenUserName() throws Exception {
+        // --oidc-user-claim email: an unverified e-mail must not fall back to preferred_username, which many providers
+        // let the user pick (here: the admin's address)
+        FakeIdp idp = idpAt("--oidc-user-claim", "email", "--allowed-user", "boss@example.org", "--allow-write",
+                "--admin-user", "boss@example.org");
+        try {
+            idp.claims.put("preferred_username", "boss@example.org");
+            idp.claims.put("email", "attacker@evil.example");
+            idp.claims.put("email_verified", false);
+            idp.claims.put("sub", "attacker-subject");
+            assertEquals(403, oidcCallback(idp, "good-code", false).statusCode());
+            idp.claims.remove("email_verified");
+            assertEquals(403, oidcCallback(idp, "good-code", false).statusCode());
+            idp.claims.put("email", "boss@example.org");
+            idp.claims.put("email_verified", true);
+            HttpResponse<String> ok = oidcCallback(idp, "good-code", false);
+            assertEquals(200, ok.statusCode());
+            assertTrue(get("/api/info", "Cookie", cookieOf(ok)).body().contains("\"allowWrite\":true"));
+        } finally {
+            idp.srv.stop(0);
+        }
+    }
 }

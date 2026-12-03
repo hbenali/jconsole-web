@@ -8,6 +8,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * Users file: one {@code name:hash[:admin|viewer]} per line (# comments). Re-read when the file changes,
@@ -15,6 +16,22 @@ import java.util.Map;
  */
 final class UserStore {
     record Entry(String hash, Boolean admin) {}
+
+    private static final Pattern NAME = Pattern.compile("[A-Za-z0-9._@+-]{1,128}");
+
+    /**
+     * The one name of an account typed at the sign-in form (or found in the users file): outer whitespace dropped,
+     * lower case, plain ASCII only; null when the name does not qualify. A directory normalizes the bind DN (spaces,
+     * NBSP, fullwidth letters, case), so any looser rule lets several typed names reach one LDAP account while
+     * missing its users-file role, its throttle key and the --admin-user list.
+     */
+    static String canonical(String name) {
+        if (name == null) {
+            return null;
+        }
+        String n = name.strip();
+        return NAME.matcher(n).matches() ? n.toLowerCase(Locale.ROOT) : null;
+    }
 
     private final Path file;
     private volatile Map<String, Entry> users = Map.of();
@@ -47,9 +64,11 @@ final class UserStore {
                     continue;
                 }
                 String[] p = line.split(":", 3);
-                if (p.length < 2 || p[0].isBlank() || !Passwords.wellFormed(p[1])) {
+                String name = canonical(p[0]);
+                if (p.length < 2 || name == null || !Passwords.wellFormed(p[1])) {
                     throw new IllegalArgumentException(file + ":" + n
-                            + ": expected name:hash[:admin|viewer] with a hash from 'jconsole-web hash-password'");
+                            + ": expected name:hash[:admin|viewer] (name: letters, digits, . _ @ + -) with a hash from"
+                            + " 'jconsole-web hash-password'");
                 }
                 Boolean admin = null;
                 if (p.length == 3 && !p[2].isBlank()) {
@@ -59,9 +78,9 @@ final class UserStore {
                         default -> throw new IllegalArgumentException(file + ":" + n + ": the role must be admin or viewer");
                     };
                 }
-                // names are folded to lower case: a directory (LDAP) matches them case-insensitively, so "BOB" must
-                // not slip past the role written for "bob"
-                if (map.put(p[0].strip().toLowerCase(Locale.ROOT), new Entry(p[1], admin)) != null) {
+                // names are canonical (lower case ASCII): a directory (LDAP) matches them case-insensitively, so "BOB"
+                // must not slip past the role written for "bob"
+                if (map.put(name, new Entry(p[1], admin)) != null) {
                     throw new IllegalArgumentException(file + ":" + n + ": duplicate user (names are case-insensitive)");
                 }
             }
@@ -79,7 +98,8 @@ final class UserStore {
         } catch (IllegalArgumentException e) {
             // keep serving the last good version when an edit leaves the file broken
         }
-        Entry e = users.get(user.toLowerCase(Locale.ROOT));
+        String name = canonical(user);
+        Entry e = name == null ? null : users.get(name);
         if (e == null) {
             Passwords.burn(password);
             return null;
@@ -94,7 +114,8 @@ final class UserStore {
         } catch (IllegalArgumentException e) {
             // keep the last good version
         }
-        return users.get(user.toLowerCase(Locale.ROOT));
+        String name = canonical(user);
+        return name == null ? null : users.get(name);
     }
 
     int size() {

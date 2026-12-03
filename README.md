@@ -115,13 +115,15 @@ every state-changing request, JSON-only write API, failed-login limiting, Host-h
 | --- | --- |
 | `token` | One shared token: `--token`, `--token-file`, env `JCONSOLE_WEB_TOKEN`, or generated at startup. Sign in with the form, or with the printed link `http://host:port/#token=...`: the token is in the URL *fragment*, which the browser never sends to the server or a proxy (so it is not in access logs or Referer headers), and the page removes it from the address bar before signing in. `/?token=...` is no longer accepted. API clients send `Authorization: Bearer`. |
 | `none` | No sign-in. Only accepted on loopback, or with `--insecure-allow-anonymous`. |
-| `basic` / `form` | Users from `--users-file` (`name:hash[:admin\|viewer]`, hashes from `jconsole-web hash-password`, PBKDF2-SHA256 600k) and/or LDAP (`--ldap-url ldaps://... --ldap-dn-template 'uid={0},ou=people,dc=example,dc=org'`). The file is re-read when it changes. |
+| `basic` / `form` | Users from `--users-file` (`name:hash[:admin\|viewer]`, hashes from `jconsole-web hash-password`, PBKDF2-SHA256 600k; names are ASCII letters, digits and `. _ @ + -`, case-insensitive) and/or LDAP (`--ldap-url ldaps://... --ldap-dn-template 'uid={0},ou=people,dc=example,dc=org'`). The file is re-read when it changes. |
 | `header` | Trust the user name header (`--auth-header`, default `X-Forwarded-User`) set by a reverse proxy. **Requires** `--trusted-proxy ADDR/CIDR`: requests from any other address get 403, so the header cannot be forged. |
 | `oidc` | OpenID Connect authorization code flow with PKCE and nonce (Keycloak, Entra ID, Okta, Authentik, Google, ...). Needs `--oidc-issuer`, `--oidc-client-id` (secret in env `JCONSOLE_WEB_OIDC_CLIENT_SECRET`), `--public-url` and at least one of `--allowed-user`, `--allowed-email-domain`, `--allowed-group` (or `--oidc-allow-any`). Register `PUBLIC_URL/oidc/callback` as the redirect URI. |
 
 **Roles.** With `--allow-write`, everybody who signs in may write unless you restrict it: a users file role of
 `viewer`, or `--admin-user NAME` (repeatable), makes the others read-only. An explicit `admin` or `viewer` in the users file is
-the more specific rule and wins over `--admin-user` for that name, also when the password was accepted by LDAP. A form
+the more specific rule and wins over `--admin-user` for that name, also when the password was accepted by LDAP. Form/basic
+user names are canonical (outer spaces dropped, ASCII letter case ignored, also against `--admin-user`); header and OIDC
+names match `--admin-user` exactly and `--allowed-user` ignoring ASCII letter case only. A form
 session follows the users file: removing the user or changing their password or role ends or updates their session at
 the next request.
 

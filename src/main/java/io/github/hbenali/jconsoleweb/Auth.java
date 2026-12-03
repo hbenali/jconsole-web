@@ -7,7 +7,6 @@ import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -47,6 +46,7 @@ final class Auth {
     private final byte[] tokenDigest;
     private final List<Cidr> proxies = new ArrayList<>();
     private final Map<String, Session> sessions = new ConcurrentHashMap<>();
+    private final java.util.Set<String> adminCanonical = new java.util.HashSet<>();
 
     private record Session(Principal who, long expires) {}
 
@@ -56,6 +56,12 @@ final class Auth {
         this.tokenDigest = cfg.token == null ? null : sha256(cfg.token);
         this.users = new UserStore(cfg.usersFile);
         this.ldap = new Ldap(cfg.ldapUrl, cfg.ldapDnTemplate);
+        for (String a : cfg.adminUsers) {
+            String c = UserStore.canonical(a);
+            if (c != null) {
+                adminCanonical.add(c);
+            }
+        }
         for (String p : cfg.trustedProxies) {
             proxies.add(Cidr.parse(p));
         }
@@ -66,11 +72,33 @@ final class Auth {
         return mode.equals("token") || mode.equals("form") || mode.equals("oidc");
     }
 
+    /**
+     * Header, OIDC and token principals: --admin-user matches the name exactly. No case folding here: those names come
+     * from other systems where "Admin" and "admin" may be two accounts, and Unicode folding maps e.g. KELVIN SIGN to 'k'.
+     */
     boolean isAdmin(String name, Boolean fromFile) {
         if (fromFile != null) {
             return fromFile;
         }
         return cfg.adminUsers.isEmpty() || cfg.adminUsers.contains(name);
+    }
+
+    /** Form/basic principals carry a canonical name (UserStore.canonical), so --admin-user is canonicalized too. */
+    private boolean isAdminCanonical(String canonicalName, Boolean fromFile) {
+        if (fromFile != null) {
+            return fromFile;
+        }
+        return cfg.adminUsers.isEmpty() || adminCanonical.contains(canonicalName);
+    }
+
+    /** Lower-cases A-Z only: no Unicode case mapping can turn another account's name into an ASCII one. */
+    static String foldAscii(String s) {
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            sb.append(c >= 'A' && c <= 'Z' ? (char) (c + 32) : c);
+        }
+        return sb.toString();
     }
 
     // ---- sessions ---------------------------------------------------------
@@ -107,7 +135,7 @@ final class Auth {
                 sessions.remove(id);
                 return null;
             }
-            boolean admin = isAdmin(p.name(), e.admin());
+            boolean admin = isAdminCanonical(p.name(), e.admin());
             if (admin != p.admin()) {
                 return new Principal(p.name(), admin, p.credential());
             }
@@ -151,11 +179,16 @@ final class Auth {
     }
 
     /** Form and basic modes: users file first, then LDAP. */
-    Principal verifyPassword(String user, String password, String client) throws AuthException {
-        if (user == null || password == null || user.isEmpty() || user.length() > 128 || password.length() > 1024) {
+    Principal verifyPassword(String typed, String password, String client) throws AuthException {
+        // one canonical name per account for the file, LDAP, throttle key, audit and admin checks (UserStore.canonical)
+        String user = UserStore.canonical(typed);
+        if (user == null && typed != null && !typed.isEmpty()) {
+            Audit.event("login-failed", "-", client, "mode=" + mode + " reason=invalid user name");
+        }
+        if (user == null || password == null || password.length() > 1024) {
             throw new AuthException(401, "wrong user name or password");
         }
-        String ukey = "user:" + user.toLowerCase(Locale.ROOT);
+        String ukey = "user:" + user;
         if (throttle.blocked("ip:" + client, ukey)) {
             Audit.event("login-blocked", user, client, "mode=" + mode);
             throw new AuthException(429, "too many failed attempts, wait a minute");
@@ -166,14 +199,14 @@ final class Auth {
                 UserStore.Entry e = users.verify(user, pw);
                 if (e != null) {
                     Audit.event("login", user, client, "mode=" + mode + " source=users-file");
-                    return new Principal(user, isAdmin(user, e.admin()), e.hash());
+                    return new Principal(user, isAdminCanonical(user, e.admin()), e.hash());
                 }
             }
             if (ldap.configured() && ldap.bind(user, pw)) {
                 Audit.event("login", user, client, "mode=" + mode + " source=ldap");
                 // an explicit role in the users file also applies when the password was accepted by LDAP
                 UserStore.Entry fileEntry = users.configured() ? users.find(user) : null;
-                return new Principal(user, isAdmin(user, fileEntry == null ? null : fileEntry.admin()));
+                return new Principal(user, isAdminCanonical(user, fileEntry == null ? null : fileEntry.admin()));
             }
         } finally {
             java.util.Arrays.fill(pw, '\0');
@@ -245,7 +278,7 @@ final class Auth {
         if (!v.matches("[\\w.@+\\-\\\\/ ]{1,128}")) {
             throw new AuthException(400, "invalid user name in " + cfg.authHeader);
         }
-        if (!cfg.allowedUsers.isEmpty() && !cfg.allowedUsers.contains(v.toLowerCase(Locale.ROOT))) {
+        if (!cfg.allowedUsers.isEmpty() && !cfg.allowedUsers.contains(foldAscii(v))) {
             throw new AuthException(403, "your account is not allowed to use this console");
         }
         return new Principal(v, isAdmin(v, null));

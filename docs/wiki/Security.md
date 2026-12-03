@@ -30,11 +30,11 @@ JMX can run arbitrary code in the JVM it manages, so **write access is shell acc
 Register `https://your-host/oidc/callback` as a redirect URI, give the client id with `--oidc-client-id` and the secret (if
 any) in `JCONSOLE_WEB_OIDC_CLIENT_SECRET`. Always restrict who may sign in (`--allowed-group`, `--allowed-email-domain`,
 `--allowed-user`): without a restriction every account of the provider would get in, so the server refuses to start.
-An e-mail address counts only when the ID token says `email_verified: true` (absent means not verified); for providers that never send it use groups or `--oidc-user-claim`.
+An e-mail address counts only when the ID token says `email_verified: true` (absent means not verified); for providers that never send it use groups or `--oidc-user-claim`. A claim chosen with `--oidc-user-claim` is the only source of the user name (no fallback to `preferred_username`, which many providers let users pick); with the default the order is `preferred_username`, verified `email`, `sub`.
 
 ### Roles and sessions
 
-With `--allow-write` an explicit `admin` / `viewer` in the users file wins over `--admin-user` for that name, also when LDAP accepted the password. A form session follows the users file: a removed user, a new password or a new role applies on the next request.
+With `--allow-write` an explicit `admin` / `viewer` in the users file wins over `--admin-user` for that name, also when LDAP accepted the password. Form/basic user names are reduced to one canonical form (outer spaces dropped, lower case, ASCII letters, digits and `. _ @ + -` only; anything else is refused), because a directory would bind `bob `, `BOB` or fullwidth `ｂｏｂ` as bob while missing bob's users-file role; `--admin-user` is compared in the same canonical form for them. Header and OIDC names match `--admin-user` exactly and `--allowed-user` ignoring ASCII letter case only (Unicode case mapping would turn e.g. the Kelvin sign U+212A into `k`). A form session follows the users file: a removed user, a new password or a new role applies on the next request.
 
 ### Token links
 

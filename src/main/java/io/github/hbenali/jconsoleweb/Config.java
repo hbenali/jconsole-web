@@ -108,13 +108,15 @@ final class Config {
                                        or --oidc-client-secret-file)
                   --oidc-client-secret-file F  read the client secret from a file
                   --oidc-scopes S      default "openid email profile"
-                  --oidc-user-claim C  claim used as user name (default preferred_username)
+                  --oidc-user-claim C  claim used as user name (default preferred_username, then
+                                       verified email, then sub; a chosen claim has no fallback)
                   --oidc-group-claim C claim listing groups (default groups)
                   --allowed-user U     header/oidc: this user may sign in (repeatable; oidc: name or email)
                   --allowed-email-domain D   oidc: any verified e-mail of this domain (repeatable)
                   --allowed-group G    oidc: members of this group (repeatable)
                   --oidc-allow-any     oidc: any account of the identity provider (be sure that is what you want)
-                  --admin-user U       with --allow-write, only these users may write (repeatable)
+                  --admin-user U       with --allow-write, only these users may write (repeatable;
+                                       an explicit admin/viewer role in --users-file wins)
                   --token TOKEN / --token-file FILE   for --auth token
 
               -h, --help               show this help
@@ -260,7 +262,7 @@ final class Config {
                         case "--auth-header" -> c.authHeader = val;
                         case "--trusted-proxy" -> c.trustedProxies.add(val);
                         case "--admin-user" -> c.adminUsers.add(val);
-                        case "--allowed-user" -> c.allowedUsers.add(val.toLowerCase(Locale.ROOT));
+                        case "--allowed-user" -> c.allowedUsers.add(Auth.foldAscii(val));
                         case "--allowed-email-domain" -> c.allowedEmailDomains.add(val.toLowerCase(Locale.ROOT));
                         case "--allowed-group" -> c.allowedGroups.add(val);
                         case "--oidc-issuer" -> c.oidcIssuer = val;
@@ -340,6 +342,12 @@ final class Config {
             case "basic", "form" -> {
                 if (usersFile == null && ldapUrl == null) {
                     throw new IllegalArgumentException("--auth " + auth + " needs --users-file and/or --ldap-url");
+                }
+                for (String a : adminUsers) {
+                    if (UserStore.canonical(a) == null) {
+                        throw new IllegalArgumentException("--admin-user '" + a + "' can never match a sign-in name"
+                                + " (letters, digits, . _ @ + - only)");
+                    }
                 }
             }
             case "header" -> {

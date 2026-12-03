@@ -14,7 +14,6 @@ import java.time.Duration;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -160,7 +159,12 @@ final class Oidc {
         // an e-mail address only counts when the provider says it verified it (a missing claim is not a yes)
         boolean emailVerified = Boolean.TRUE.equals(claims.get("email_verified"));
         String name = null;
-        for (String n : new String[] {cfg.oidcUserClaim, "preferred_username", "email", "sub"}) {
+        // the fallbacks only apply to the default claim: an explicitly chosen claim (e.g. email) that is missing or
+        // unverified must not fall back to preferred_username, which many providers let the user pick
+        String[] candidates = "preferred_username".equals(cfg.oidcUserClaim)
+                ? new String[] {"preferred_username", "email", "sub"}
+                : new String[] {cfg.oidcUserClaim};
+        for (String n : candidates) {
             if (n == null || ("email".equals(n) && !emailVerified)) {
                 continue;
             }
@@ -172,9 +176,10 @@ final class Oidc {
         if (name == null) {
             throw new OidcException("the ID token has no usable user name");
         }
-        String email = claims.get("email") instanceof String e && emailVerified ? e.toLowerCase(Locale.ROOT) : null;
+        // ASCII-only folding: Unicode case mapping would turn e.g. KELVIN SIGN into 'k' and match another account
+        String email = claims.get("email") instanceof String e && emailVerified ? Auth.foldAscii(e) : null;
         boolean ok = false;
-        if (cfg.allowedUsers.contains(name.toLowerCase(Locale.ROOT)) || (email != null && cfg.allowedUsers.contains(email))) {
+        if (cfg.allowedUsers.contains(Auth.foldAscii(name)) || (email != null && cfg.allowedUsers.contains(email))) {
             ok = true;
         }
         if (!ok && email != null) {
