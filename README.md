@@ -6,6 +6,8 @@
 
 **JConsole in your browser.** One jar, no dependencies, Java 17+. Monitor and manage JVMs over JMX from a web UI.
 
+![Overview of a monitored JVM: heap, threads, classes, CPU and garbage collection charts](docs/images/overview.png)
+
 - **Overview**: live heap, threads, classes, CPU and garbage collection charts (hover for values), uptime, GC totals,
   and the recent collections with their cause, pause and heap before/after (from HotSpot's GC notifications). Any
   numeric MBean attribute can be charted here too (**Plot** on the MBeans tab; as a value or a rate per second).
@@ -28,10 +30,21 @@
   `VM.native_memory summary`) for every user; the others (heap histogram, heap dump, `VM.info`, `JFR.*`, ...) are
   writes: `--allow-write`, an admin and, when there is an `--allow-operation` list, an entry in it.
 - Local JVMs of the same user (Attach API), remote JMX over RMI, or the JVM running jconsole-web itself.
-- Light, dark or system theme (switch in the header, remembered per browser), keyboard accessible (WCAG 2.1 AA / RGAA oriented), responsive down to phones.
+- Light, dark or system theme (switch in the header, remembered per browser), keyboard accessible (WCAG 2.2 AA: no axe-core violation on any tab in either theme; Lighthouse accessibility 100), responsive down to 320 px phones.
 - Sign-in: shared token, none, HTTP Basic, form, reverse-proxy header, OpenID Connect, LDAP.
 - **Prometheus metrics** (opt-in): `GET /metrics` for this JVM and every `--target` (memory, pools, threads, deadlocks,
   classes, GC, CPU, uptime), with its own bearer token.
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Threads tab: state filters, CPU % per thread, the busiest thread's stack](docs/images/threads.png) | ![Compare dumps: threads stuck on the same frame and the hottest threads between samples](docs/images/compare.png) |
+| **Threads**: state filters, CPU % per thread, stack of the selected thread | **Compare dumps**: stuck threads, hottest threads and their stacks |
+| ![MBeans tab: the MBean tree, an MBean's attributes and its notifications arriving live](docs/images/mbeans-notifications.png) | ![All JVMs tab: every JVM with heap, CPU, threads, GC time and uptime, one target down](docs/images/all-jvms.png) |
+| **MBeans**: tree, attributes, live notifications | **All JVMs**: every JVM at a glance, including the ones that are down |
+| ![The Overview in the dark theme](docs/images/overview-dark.png) | <img src="docs/images/phone.png" alt="The Overview on a phone" width="300"> |
+| **Dark theme** (or follow the system) | **Phones** down to 320 px |
 
 ## Quick start
 
