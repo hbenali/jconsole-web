@@ -55,6 +55,8 @@ final class WebServer {
     /** Diagnostic commands running at a time, server-wide: some pause the JVM (a thread dump, a heap histogram). */
     private final java.util.concurrent.Semaphore dcmdRuns = new java.util.concurrent.Semaphore(MAX_DCMD_RUNS);
     static final int MAX_DCMD_RUNS = 4;
+    /** Thread dump comparisons at a time: each holds a worker for up to {@link ThreadCompare#maxRequestMs}. */
+    private final java.util.concurrent.Semaphore threadSamplers = new java.util.concurrent.Semaphore(2);
     /** Open live streams per user (or per client address where all share one identity), see {@link #streamOwner}. */
     private final Map<String, AtomicInteger> streamsPerUser = new ConcurrentHashMap<>();
     private static final int MAX_STREAMS_PER_USER = 4;
@@ -703,6 +705,8 @@ final class WebServer {
                 json(ex, 200, Metrics.threads(c.mbs));
             } else if (get && what.equals("threads") && seg.length == 4 && seg[3].equals("dump")) {
                 send(ex, 200, "text/plain; charset=utf-8", Metrics.threadDump(c.mbs).getBytes(StandardCharsets.UTF_8));
+            } else if (get && what.equals("threads") && seg.length == 4 && seg[3].equals("samples")) {
+                threadSamples(ex, id, c);
             } else if (get && what.equals("threads") && seg.length == 4 && seg[3].matches("\\d{1,18}")) {
                 Map<String, Object> t = Metrics.thread(c.mbs, Long.parseLong(seg[3]), 100);
                 if (t == null) {
@@ -769,6 +773,26 @@ final class WebServer {
     }
 
     private static final ObjectName MEMORY = objectName("java.lang:type=Memory");
+
+    /**
+     * GET threads/samples?count=N&intervalMs=M: N thread samples M ms apart and what stayed the same (stuck, blocked
+     * and hot threads). A read, so viewers may; at most two run at once server-wide, each holds a worker for seconds.
+     */
+    private void threadSamples(HttpExchange ex, String id, Targets.Conn c) throws Exception {
+        URI uri = ex.getRequestURI();
+        int count = ThreadCompare.param(queryParam(uri, "count"), "count", ThreadCompare.MIN_COUNT, ThreadCompare.MAX_COUNT,
+                ThreadCompare.DEFAULT_COUNT);
+        int interval = ThreadCompare.param(queryParam(uri, "intervalMs"), "intervalMs", ThreadCompare.MIN_INTERVAL_MS,
+                ThreadCompare.MAX_INTERVAL_MS, ThreadCompare.DEFAULT_INTERVAL_MS);
+        if (!threadSamplers.tryAcquire()) {
+            throw new Targets.TargetException(429, "too many thread dump comparisons at once; try again in a few seconds", null);
+        }
+        try {
+            json(ex, 200, ThreadCompare.toJson(ThreadCompare.take(c.mbs, count, interval, () -> targets.drop(id, c))));
+        } finally {
+            threadSamplers.release();
+        }
+    }
 
     /** Refuses (403, audited) a write that --allow-operation / --allow-attribute does not list. */
     private void requireListed(HttpExchange ex, Principal who, String vm, boolean listed, String option, String what)

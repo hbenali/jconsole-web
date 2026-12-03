@@ -81,6 +81,18 @@
       <a id="threadDump" href="#" class="button">Thread dump</a>
       <span id="threadInfo" class="muted"></span>
     </div>
+    <form id="compareForm" class="row compare-form" autocomplete="off">
+      <label>Samples <input name="count" type="number" min="2" max="5" value="3" required></label>
+      <label>Interval <select name="intervalMs">
+        <option value="500">0.5 s</option><option value="1000">1 s</option><option value="2000" selected>2 s</option><option value="3000">3 s</option><option value="5000">5 s</option>
+      </select></label>
+      <button id="compareBtn" type="submit">Compare dumps</button>
+      <span id="compareMsg" class="muted" role="status" aria-live="polite"></span>
+    </form>
+    <section id="compareOut" class="compare" hidden aria-labelledby="compareTitle">
+      <div class="compare-head"><h3 id="compareTitle" tabindex="-1">Dump comparison</h3><span id="compareSummary" class="muted"></span><span class="spacer"></span><button id="compareClose" type="button" class="ghost">Hide</button></div>
+      <div id="compareBody"></div>
+    </section>
     <p id="deadlock" class="banner" hidden></p>
     <div class="split">
       <table id="threadTable"><thead><tr><th data-sort="id" class="num">ID</th><th data-sort="name">Name</th><th data-sort="state">State</th><th data-sort="cpuMs" class="num">CPU ms</th><th data-sort="blockedCount" class="num">Blocked</th><th data-sort="waitedCount" class="num">Waited</th></tr></thead><tbody></tbody></table>

@@ -351,6 +351,109 @@
     }
   }
 
+  // ---- compare thread dumps ---------------------------------------------
+
+  let compareRun = 0;
+
+  /** Shows the thread in the table (clearing filters that hide it) and its stack. */
+  function pickThread(id) {
+    const known = lastThreads && lastThreads.threads.some((t) => t.id === id);
+    if (!known) { $('compareMsg').textContent = 'Thread ' + id + ' has ended.'; return; }
+    if (state.stateFilter || $('threadFilter').value) { state.stateFilter = null; $('threadFilter').value = ''; renderThreads(); }
+    showThread(id);
+    const tr = [...$('threadTable').tBodies[0].rows].find((r) => r.dataset.tid === String(id));
+    if (tr) { tr.scrollIntoView({ block: 'nearest' }); tr.focus(); }
+  }
+
+  function threadLink(t) {
+    return el('button', { type: 'button', class: 'link', title: 'Select thread ' + t.id + ' in the table', text: t.name, onclick: () => pickThread(t.id) });
+  }
+
+  function compareTable(caption, head, rows) {
+    const tb = el('tbody');
+    for (const r of rows) tb.append(r);
+    return el('table', { class: 'compare-table' }, el('caption', { text: caption }),
+      el('thead', null, el('tr', null, ...head.map((h) => el('th', { class: h.num ? 'num' : null, scope: 'col', text: h.text })))), tb);
+  }
+
+  const frameCell = (f) => el('td', { class: 'frame' }, f == null ? el('span', { class: 'muted', text: 'no stack' }) : el('code', { text: f }));
+  const stateCell = (s) => el('td', null, el('span', { class: 'badge st-' + s, text: s }));
+
+  function renderCompare(r, count, intervalMs) {
+    const a = r.analysis;
+    const body = $('compareBody');
+    clear(body);
+    let sum = count + ' samples, ' + (intervalMs / 1000) + ' s apart · ' + a.common + ' threads in all of them';
+    if (a.ignored) sum += ', ' + a.ignored + ' came or went (ignored)';
+    if (r.samples.some((s) => s.truncated)) sum += ' · samples were cut to the size limits';
+    $('compareSummary').textContent = sum;
+    const more = (n, shown) => (n > shown ? ' (first ' + shown + ' of ' + n + ')' : '');
+
+    if (a.stuck.length) {
+      body.append(compareTable('Stuck: RUNNABLE or BLOCKED on the same top frame in every sample' + more(a.stuckCount, a.stuck.length),
+        [{ text: 'Thread' }, { text: 'State' }, { text: 'Top frame and common stack' }],
+        a.stuck.map((t) => {
+          const cell = frameCell(t.frame);
+          if (t.native) cell.append(el('span', { class: 'muted note', text: ' native code: may be waiting (I/O, a signal), not spinning' }));
+          if (t.frames.length > 1) {
+            cell.append(el('details', null, el('summary', { text: 'Common stack (' + t.frames.length + ' frames)' }),
+              el('pre', { text: t.frames.map((f) => 'at ' + f).join('\n') })));
+          }
+          return el('tr', null, el('td', null, threadLink(t)), stateCell(t.state), cell);
+        })));
+    } else body.append(el('p', { class: 'muted', text: 'Stuck: no thread stayed RUNNABLE or BLOCKED on the same frame.' }));
+
+    if (a.hot.length) {
+      body.append(compareTable('Hot: most CPU time between the first and the last sample',
+        [{ text: 'Thread' }, { text: 'CPU ms', num: true }, { text: 'State' }, { text: 'Top frame (last sample)' }],
+        a.hot.map((t) => el('tr', null, el('td', null, threadLink(t)), el('td', { class: 'num', text: num(t.cpuMs) }), stateCell(t.state), frameCell(t.frame)))));
+    } else body.append(el('p', { class: 'muted', text: a.cpuTime ? 'Hot: no thread used CPU time in between.' : 'Hot: this JVM does not report CPU time per thread.' }));
+
+    if (a.blocked.length) {
+      body.append(compareTable('Blocked in every sample' + more(a.blockedCount, a.blocked.length),
+        [{ text: 'Thread' }, { text: 'Waiting for' }, { text: 'Top frame (last sample)' }],
+        a.blocked.map((t) => el('tr', null, el('td', null, threadLink(t)),
+          el('td', { text: (t.lock || '?') + (t.lockOwner ? ' held by ' + t.lockOwner : '') }), frameCell(t.frame)))));
+    } else body.append(el('p', { class: 'muted', text: 'Blocked: no thread was BLOCKED in every sample.' }));
+    $('compareOut').hidden = false;
+  }
+
+  async function compareDumps(e) {
+    e.preventDefault();
+    if (!state.vm) return;
+    const f = new FormData($('compareForm'));
+    const count = Number(f.get('count')), intervalMs = Number(f.get('intervalMs'));
+    if (!(count >= 2 && count <= 5)) { $('compareMsg').textContent = 'Samples: 2 to 5.'; return; }
+    const run = ++compareRun;
+    const btn = $('compareBtn');
+    btn.disabled = true;
+    const t0 = Date.now();
+    // one request: the progress is the clock's guess of which sample the server is taking
+    const tick = () => { $('compareMsg').textContent = 'Sampling ' + Math.min(count, Math.floor((Date.now() - t0) / intervalMs) + 1) + '/' + count + '…'; };
+    tick();
+    const timer = setInterval(tick, 250);
+    try {
+      const r = await api(vmPath('threads/samples?count=' + count + '&intervalMs=' + intervalMs));
+      if (run !== compareRun) return;
+      renderCompare(r, count, intervalMs);
+      $('compareMsg').textContent = 'Done: ' + r.analysis.stuck.length + ' stuck, ' + r.analysis.hot.length + ' hot, ' + r.analysis.blocked.length + ' blocked.';
+      loadThreads().catch(() => {});
+    } catch (err) {
+      if (run === compareRun) $('compareMsg').textContent = err.message;
+    } finally {
+      clearInterval(timer);
+      if (run === compareRun) btn.disabled = false;
+    }
+  }
+
+  function resetCompare() {
+    compareRun++;
+    $('compareBtn').disabled = false;
+    $('compareMsg').textContent = '';
+    $('compareOut').hidden = true;
+    clear($('compareBody'));
+  }
+
   async function loadSummary() {
     const s = await api(vmPath('summary'));
     const body = $('summaryBody');
@@ -764,6 +867,7 @@
   function selectVm(id) {
     state.vm = id || null;
     state.thread = null;
+    resetCompare();
     mbeanData = null;
     state.mbean = null;
     $('dcmdResult').hidden = true;
@@ -851,6 +955,8 @@
   $('tabs').addEventListener('click', (e) => { if (e.target.dataset && e.target.dataset.tab) showTab(e.target.dataset.tab); });
   $('threadRefresh').addEventListener('click', loadTab);
   $('threadFilter').addEventListener('input', renderThreads);
+  $('compareForm').addEventListener('submit', compareDumps);
+  $('compareClose').addEventListener('click', () => { $('compareOut').hidden = true; $('compareBtn').focus(); });
   $('threadTable').tHead.addEventListener('click', (e) => {
     const k = e.target.dataset && e.target.dataset.sort;
     if (!k) return;
