@@ -44,6 +44,11 @@
     return (i ? n.toFixed(1) : n) + ' ' + u[i];
   }
   const num = (n) => (n == null ? 'n/a' : Number(n).toLocaleString());
+  /** "98.4 / 256.0 MiB": one unit when both sides share it. */
+  function bytesOf(used, max) {
+    const a = bytes(used), b = bytes(max), ua = a.split(' ')[1], ub = b.split(' ')[1];
+    return ua && ua === ub ? a.split(' ')[0] + ' / ' + b : a + ' / ' + b;
+  }
   function dur(ms) {
     let s = Math.floor(ms / 1000);
     const d = Math.floor(s / 86400); s %= 86400;
@@ -176,13 +181,17 @@
     $('v-cpu').textContent = last.cpu.process == null ? 'n/a' : (last.cpu.process * 100).toFixed(1) + '%';
     $('s-uptime').textContent = dur(last.uptime);
     const hmax = last.heap.max > 0 ? last.heap.max : last.heap.committed;
-    $('s-heap').textContent = bytes(last.heap.used) + ' / ' + bytes(hmax);
+    $('s-heap').textContent = bytesOf(last.heap.used, hmax);
+    $('s-heap').title = bytes(last.heap.used) + ' used of ' + bytes(hmax);
     $('m-heap').style.width = Math.min(100, (last.heap.used / hmax) * 100).toFixed(1) + '%';
     $('s-nonheap').textContent = bytes(last.nonHeap.used);
     $('s-threads').textContent = last.threads.live + ' (' + last.threads.daemon + ' daemon)';
     $('s-cpu').textContent = last.cpu.process == null ? 'n/a' : (last.cpu.process * 100).toFixed(1) + '%';
     $('m-cpu').style.width = ((last.cpu.process || 0) * 100).toFixed(1) + '%';
-    $('s-gc').textContent = num(last.gc.count) + ' runs · ' + num(last.gc.timeMs) + ' ms';
+    // short enough for the card: seconds past 1 s, the exact figure in the tooltip
+    const gcT = last.gc.timeMs == null ? 'n/a' : last.gc.timeMs >= 1000 ? (last.gc.timeMs / 1000).toFixed(1) + ' s' : last.gc.timeMs + ' ms';
+    $('s-gc').textContent = num(last.gc.count) + ' runs · ' + gcT;
+    $('s-gc').title = num(last.gc.count) + ' collections, ' + num(last.gc.timeMs) + ' ms in all';
     drawChart($('c-heap'), [
       { name: 'used', data: s.map((x) => x.heap.used) },
       { name: 'committed', data: s.map((x) => x.heap.committed) },
@@ -209,7 +218,7 @@
   }
 
   /** Milliseconds for display; a GC duration of 0 is a pause shorter than the JVM's 1 ms resolution. */
-  const fmtMs = (v) => (v == null ? 'n/a' : v >= 10000 ? (v / 1000).toFixed(1) + ' s' : (v < 10 && v % 1 ? v.toFixed(1) : Math.round(v)) + ' ms');
+  const fmtMs = (v) => (v == null ? 'n/a' : v >= 10000 ? (v / 1000).toFixed(1) + ' s' : (v < 10 && v % 1 ? v.toFixed(1) : num(Math.round(v))) + ' ms');
   const fmtPause = (v) => (v === 0 ? '< 1 ms' : fmtMs(v));
 
   function renderGcRecent() {
@@ -290,6 +299,14 @@
       b.tabIndex = on ? 0 : -1;
     }
     for (const s of document.querySelectorAll('main > section')) s.hidden = s.id !== 'tab-' + name;
+    // on a phone the tab bar scrolls: a tab opened by a link or the keyboard must not stay off screen
+    // (scrolls the bar only: scrollIntoView would move the page too, a layout shift)
+    const btn = document.querySelector('#tabs button[data-tab="' + name + '"]'), bar = $('tabs');
+    if (btn && bar.scrollWidth > bar.clientWidth) {
+      const left = btn.offsetLeft - bar.offsetLeft, right = left + btn.offsetWidth;
+      if (left < bar.scrollLeft) bar.scrollLeft = left;
+      else if (right > bar.scrollLeft + bar.clientWidth) bar.scrollLeft = right - bar.clientWidth;
+    }
   }
 
   // ---- URL routes (routes.js): #<vm>/<tab>/<item> ------------------------
@@ -354,6 +371,27 @@
 
   window.addEventListener('hashchange', () => { applyRoute().catch((e) => banner(e.message)); });
 
+  // ---- scroll regions ------------------------------------------------------
+
+  /**
+   * A table or text block that scrolls (sideways on phones, or a long stack) must be reachable with the keyboard to scroll it
+   * (WCAG 2.1.1): focusable while it overflows, out of the tab order otherwise.
+   */
+  let scrollCheck = 0;
+  function markScrollers() {
+    scrollCheck = 0;
+    for (const e of document.querySelectorAll('main table, main pre, main .scroll')) {
+      const cs = getComputedStyle(e);
+      const scrolls = (e.scrollWidth > e.clientWidth + 1 && cs.overflowX !== 'visible')
+        || (e.scrollHeight > e.clientHeight + 1 && cs.overflowY !== 'visible');
+      if (scrolls && !e.hasAttribute('tabindex')) { e.tabIndex = 0; e.dataset.scrollFocus = '1'; }
+      else if (!scrolls && e.dataset.scrollFocus) { e.removeAttribute('tabindex'); delete e.dataset.scrollFocus; }
+    }
+  }
+  const queueScrollCheck = () => { if (!scrollCheck) scrollCheck = requestAnimationFrame(markScrollers); };
+  new MutationObserver(queueScrollCheck).observe(document.querySelector('main'), { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['hidden', 'open'] });
+  window.addEventListener('resize', queueScrollCheck);
+
   function loadTab() {
     if (!state.vm && state.tab !== 'dashboard') return;
     const run = { overview: redraw, memory: loadMemory, threads: loadThreads, mbeans: loadMBeans, summary: loadSummary, dcmd: loadDcmd, jfr: loadJfr, dashboard: loadDashboard }[state.tab];
@@ -388,6 +426,8 @@
   let lastThreads = null;
   /** CPU time per thread at the previous load: the CPU % column is the difference over the wall time in between. */
   let cpuPrev = null;
+
+  const THREAD_STATES = ['RUNNABLE', 'BLOCKED', 'WAITING', 'TIMED_WAITING', 'NEW', 'TERMINATED'];
 
   async function loadThreads() {
     const vm = state.vm;
@@ -425,9 +465,12 @@
     for (const t of d.threads) counts[t.state] = (counts[t.state] || 0) + 1;
     const chips = $('stateChips');
     clear(chips);
-    for (const st of Object.keys(counts).sort()) {
-      const c = el('button', { type: 'button', class: 'chip st-' + st + (state.stateFilter === st ? ' on' : ''), text: st + ' ' + counts[st] });
-      c.addEventListener('click', () => { state.stateFilter = state.stateFilter === st ? null : st; renderThreads(); });
+    // every state, always in the same place (a state with no thread is disabled): the bar never reflows as counts change
+    for (const st of THREAD_STATES) {
+      const n = counts[st] || 0, on = state.stateFilter === st;
+      const c = el('button', { type: 'button', class: 'chip st-' + st + (on ? ' on' : ''), text: st + ' ' + n, 'aria-pressed': String(on) });
+      c.disabled = !n && !on;
+      c.addEventListener('click', () => { state.stateFilter = on ? null : st; renderThreads(); });
       chips.append(c);
     }
     const k = state.sort.key, dir = state.sort.dir;
@@ -997,9 +1040,14 @@
     $('watchSection').hidden = !watches.length;
     watches.forEach((w, i) => {
       const canvas = el('canvas', { width: '480', height: '180', role: 'img', 'aria-label': w.attribute + ' chart' });
-      const rate = el('button', { type: 'button', class: 'ghost small', 'aria-pressed': String(!!w.rate), text: w.rate ? 'per second' : 'value',
-        title: 'Switch between the value and its change per second (for counters)' });
-      rate.addEventListener('click', () => { w.rate = !w.rate; saveWatches(); renderWatches(); });
+      // a toggle: a fixed name, its state in aria-pressed (a label that also flips would say the opposite)
+      const rate = el('button', { type: 'button', class: 'ghost small', 'aria-pressed': String(!!w.rate), text: 'per second',
+        title: 'Show the change per second instead of the value (for counters)' });
+      rate.addEventListener('click', () => {
+        w.rate = !w.rate; saveWatches(); renderWatches();
+        const again = $('watchGrid').querySelectorAll('figure')[i]?.querySelector('button[aria-pressed]');
+        if (again) again.focus(); // the charts were redrawn: keep the keyboard where it was
+      });
       const rm = el('button', { type: 'button', class: 'ghost small', text: 'Remove', 'aria-label': 'Remove the ' + w.attribute + ' chart' });
       rm.addEventListener('click', () => removeWatch(i));
       const short = w.name.length > 70 ? w.name.slice(0, 69) + '…' : w.name;
@@ -1447,7 +1495,7 @@
     actions.append(expand, copyButton(() => (showFormatted && fmt && fmt.text != null ? fmt.text : raw)));
     function draw() {
       clear(body);
-      if (toggle) { toggle.textContent = showFormatted ? 'Formatted' : 'Raw'; toggle.setAttribute('aria-pressed', String(showFormatted)); }
+      if (toggle) toggle.setAttribute('aria-pressed', String(showFormatted)); // fixed name, state in aria-pressed
       let shown;
       if (showFormatted && fmt && fmt.rows) {
         const tb = el('tbody');

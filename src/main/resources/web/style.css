@@ -1,14 +1,17 @@
 :root {
   color-scheme: light dark;
   --bg: #f6f8fa; --panel: #ffffff; --text: #1f2328; --muted: #656d76; --border: #d0d7de;
-  --accent: #1f6feb; --accent-text: #ffffff; --danger-text: #ffffff; --danger: #cf222e; --warn-bg: #fff8c5;
+  --accent: #0969da; --accent-text: #ffffff; --danger-text: #ffffff; --danger: #cf222e; --warn-bg: #fff8c5;
   --c1: #1f6feb; --c2: #2da44e; --c3: #bf8700; --c4: #8250df; --grid: #e6e9ed;
+  /* text versions of the chart colours: 4.5:1 or more on the panel and on their own 14% tint (WCAG 1.4.3) */
+  --t-ok: #116329; --t-warn: #7d4e00; --t-info: #6639ba; --t-bad: #a40e26;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --bg: #0d1117; --panel: #161b22; --text: #e6edf3; --muted: #8d96a0; --border: #30363d;
     --accent: #388bfd; --danger: #f85149; --warn-bg: #3b2e00; --grid: #21262d;
     --c1: #58a6ff; --c2: #56d364; --c3: #e3b341; --c4: #bc8cff; --shadow: 0 1px 2px rgba(0, 0, 0, .4);
+    --t-ok: #56d364; --t-warn: #e3b341; --t-info: #d2a8ff; --t-bad: #ff7b72;
     --accent-text: #0d1117; --danger-text: #0d1117;
   }
 }
@@ -17,13 +20,14 @@
   --bg: #0d1117; --panel: #161b22; --text: #e6edf3; --muted: #8d96a0; --border: #30363d;
     --accent: #388bfd; --danger: #f85149; --warn-bg: #3b2e00; --grid: #21262d;
     --c1: #58a6ff; --c2: #56d364; --c3: #e3b341; --c4: #bc8cff; --shadow: 0 1px 2px rgba(0, 0, 0, .4);
+    --t-ok: #56d364; --t-warn: #e3b341; --t-info: #d2a8ff; --t-bad: #ff7b72;
     --accent-text: #0d1117; --danger-text: #0d1117;
 }
 :root[data-theme="light"] { color-scheme: light; }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, sans-serif; }
 header { display: flex; gap: .6rem; align-items: center; padding: .5rem 1rem; background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
-.brand { font-size: 1.05rem; }
+.brand { font-size: 1.05rem; margin: 0; font-weight: 700; }
 .spacer { flex: 1; }
 .muted { color: var(--muted); font-weight: normal; }
 .error { color: var(--danger); min-height: 1.2em; margin: 0; }
@@ -69,7 +73,7 @@ tr.dead td:nth-child(2) { color: var(--danger); font-weight: 600; }
 dialog { width: min(520px, 92vw); }
 dialog::backdrop { background: rgba(0, 0, 0, .5); }
 body.login { display: grid; place-items: center; min-height: 100vh; }
-body.login .card { width: min(380px, 92vw); display: flex; flex-direction: column; gap: .6rem; }
+body.login .card { width: min(380px, 100%); display: flex; flex-direction: column; gap: .6rem; }
 body.login h1 { margin: 0; font-size: 1.3rem; }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: .15rem 1rem; margin: 0 0 1rem; }
 .kv dt { color: var(--muted); }
@@ -77,7 +81,7 @@ body.login h1 { margin: 0; font-size: 1.3rem; }
 h2, h3 { margin: 1rem 0 .4rem; }
 .attr-name { font-weight: 600; }
 .val { font-family: ui-monospace, monospace; white-space: pre-wrap; word-break: break-all; }
-.ok { color: var(--c2); }
+.ok { color: var(--t-ok); }
 
 /* ---- enhancements ---- */
 :root { --shadow: 0 1px 2px rgba(31, 35, 40, .06), 0 1px 8px rgba(31, 35, 40, .04); --radius: 10px; }
@@ -115,8 +119,8 @@ th.sorted::after { content: ' ' attr(data-dir); font-size: 10px; }
 .chip { border-radius: 999px; padding: .1rem .6rem; font-size: 12px; }
 .chip.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
 .badge { display: inline-block; border-radius: 999px; padding: 0 .55rem; font-size: 12px; background: var(--grid); }
-.st-RUNNABLE { color: var(--c2); } .st-BLOCKED { color: var(--danger); } .st-WAITING { color: var(--c3); }
-.st-TIMED_WAITING { color: var(--c4); } .st-NEW, .st-TERMINATED { color: var(--muted); }
+.st-RUNNABLE { color: var(--t-ok); } .st-BLOCKED { color: var(--t-bad); } .st-WAITING { color: var(--t-warn); }
+.st-TIMED_WAITING { color: var(--t-info); } .st-NEW, .st-TERMINATED { color: var(--muted); }
 .chip.on[class*='st-'] { color: var(--accent-text); }
 .badge[class*='st-'] { background: color-mix(in srgb, currentColor 14%, transparent); }
 #threadTable { table-layout: auto; }
@@ -124,7 +128,7 @@ th.sorted::after { content: ' ' attr(data-dir); font-size: 10px; }
 
 details > summary { cursor: pointer; }
 details pre { margin-top: .3rem; max-height: 240px; }
-.num-val { color: var(--c1); }
+.num-val { color: var(--accent); }
 .attr-name { color: var(--text); }
 #mbeanDetail table td:first-child { width: 38%; }
 #mbeanDetail { min-width: 0; }
@@ -141,7 +145,7 @@ input:focus { border-color: var(--accent); }
 .tree ul { border-left: 1px solid var(--border); margin-left: .45rem; padding-left: .6rem; }
 .tree > li > details > ul { margin-left: .45rem; }
 .tree summary { display: flex; align-items: center; gap: .4rem; }
-.tree summary .count { margin-left: auto; font-weight: normal; font-size: 11px; color: var(--muted); background: var(--grid); border-radius: 999px; padding: 0 .45rem; }
+.tree summary .count { margin-left: auto; font-weight: normal; font-size: 11px; color: var(--muted); background: var(--bg); box-shadow: inset 0 0 0 1px var(--border); border-radius: 999px; padding: 0 .45rem; }
 .tree li.leaf { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tree li.leaf::before { content: '\25AA'; color: var(--muted); margin-right: .4rem; }
 .tree details.domain > summary { text-transform: none; }
@@ -167,7 +171,7 @@ footer a:hover { text-decoration: underline; }
 .op-ret { font: 12px ui-monospace, monospace; color: var(--muted); }
 .op-desc { margin: .25rem 0 0; color: var(--muted); }
 .imp { margin-left: auto; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
-.imp-info { color: var(--c2); } .imp-action, .imp-action\/info { color: var(--c3); } .imp-unknown { color: var(--muted); }
+.imp-info { color: var(--t-ok); } .imp-action, .imp-action\/info { color: var(--t-warn); } .imp-unknown { color: var(--muted); }
 .imp.badge { background: color-mix(in srgb, currentColor 14%, transparent); }
 .op-form { display: flex; flex-wrap: wrap; gap: .6rem; align-items: flex-end; margin-top: .6rem; }
 .op-param { display: flex; flex-direction: column; gap: .15rem; font-size: 12px; min-width: 9rem; flex: 1 1 9rem; }
@@ -180,7 +184,7 @@ button.danger { background: var(--danger); border-color: var(--danger); color: v
 .op-result-head { display: flex; align-items: center; gap: .6rem; margin-bottom: .3rem; font-size: 12px; }
 .op-result-head .spacer { flex: 1; }
 .op-result-head button { padding: .05rem .5rem; font-size: 12px; }
-.res-ok { color: var(--c2); font-weight: 600; } .res-err { color: var(--danger); font-weight: 600; }
+.res-ok { color: var(--t-ok); font-weight: 600; } .res-err { color: var(--danger); font-weight: 600; }
 .op-result pre { max-height: 260px; }
 
 /* ---- accessibility (RGAA / WCAG 2.1 AA) ---- */
@@ -190,9 +194,10 @@ main:focus { outline: none; }
 footer a, .banner a { text-decoration: underline; }
 button.ghost { color: var(--text); }
 button, .button, select, input { min-height: 2rem; }
-.leaf-btn { all: unset; cursor: pointer; display: block; width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.leaf-btn { all: unset; cursor: pointer; display: block; width: 100%; overflow: hidden; text-overflow: ellipsis; min-height: 24px; line-height: 24px; } /* WCAG 2.5.8 target size */
 .leaf-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
 tbody tr[data-tid]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+[data-scroll-focus]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .tree li.leaf[aria-current], .tree li.leaf.sel { font-weight: 600; }
 #tabs { display: flex; gap: .25rem; }
 nav { padding: 0; }
@@ -240,7 +245,7 @@ header { min-height: 3.3rem; }
 #vm { width: 360px; }
 header button.ghost[type=submit] { background: transparent; color: var(--text); border-color: var(--border); }
 header button.ghost[type=submit]:hover { border-color: var(--accent); }
-main { min-height: 85vh; }
+main { min-height: calc(100vh - 3.3rem); } /* the footer starts below the fold: content loading in never moves it into view (CLS) */
 @media (max-width: 700px) {
   #vm { width: 100%; }
   .who:empty { width: 11.5rem; height: 1.4rem; }
@@ -329,3 +334,42 @@ canvas.spark { width: 120px; height: 28px; display: block; }
 #threadTable td:nth-child(2) { overflow-wrap: anywhere; }
 @media (max-width: 900px) { #tab-threads .split { grid-template-columns: 1fr; } }
 #dashTable td:first-child { min-width: 11rem; }
+/* layout stability: lines filled in after load keep their height (CLS) */
+#threadInfo, #dashInfo, #jfrMsg, #compareMsg { min-height: 1.45em; display: inline-block; }
+#jfrConfig { min-width: 8rem; }
+.chip:disabled { opacity: .55; cursor: default; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+body.login > main { display: grid; place-items: center; min-height: 100vh; padding: 1rem; width: 100%; }
+/* toggle buttons show their state, not only announce it */
+button.ghost[aria-pressed="true"] { color: var(--text); background: color-mix(in srgb, var(--accent) 14%, transparent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+#tab-memory > .row { min-height: 2.3rem; } /* the GC button appears once the user's rights are known */
+@media (max-width: 900px) { #mbeanTree { min-height: 14rem; } } /* stacked above the details: loading it must not push them */
+
+/* ---- phones: a compact header that scrolls away ---- */
+@media (max-width: 700px) {
+  header { position: static; padding: .45rem .6rem; row-gap: .45rem; }
+  /* row 1: name, state, theme, sign out; row 2: the JVM picker and its buttons, the role */
+  header .brand { order: 1; font-size: 1rem; }
+  #dot { order: 2; }
+  /* the status takes what is left of row 1 (basis 0): its text changing never wraps Sign out onto a new row */
+  #status { order: 3; flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  header .spacer { display: none; }
+  #theme { order: 5; }
+  #signout { order: 6; }
+  header::before { content: ''; order: 9; flex-basis: 100%; height: 0; margin-top: -.45rem; } /* line break: the JVM row starts here */
+  #vm { order: 10; flex: 1 1 0; width: auto; min-width: 6rem; } /* its own row with the buttons that act on it */
+  #refresh { order: 11; }
+  #connectBtn { order: 12; }
+  #who { order: 13; }
+  #connectBtn[hidden] { display: none; } /* no reserved gap on the JVM row: the button only narrows the picker */
+  .who-name { display: none; } /* the role is what matters on a small screen; the name is in its tooltip */
+  .who { padding: .1rem .2rem; }
+  .who:empty { width: 5.6rem; height: 1.4rem; }
+  .theme-switch button { width: 2rem; }
+  #theme:empty { width: 6.6rem; }
+  #signout button { padding-inline: .6rem; }
+}
+#dashTable td.num { white-space: nowrap; }
+@media (max-width: 1100px) { #dashTable { display: block; overflow-x: auto; } } /* ten columns: scroll inside the table, never the page */
+#tabs button { white-space: nowrap; } /* one line per tab: the bar scrolls sideways instead */
+@media (max-width: 360px) { #signout { order: 12; } #who { display: none; } } /* the smallest phones: two rows still */

@@ -14,7 +14,7 @@
 <a class="skip" href="#main">Skip to content</a>
 <div id="tip" class="tip" hidden></div>
 <header>
-  <strong class="brand"><img src="favicon.svg" alt="" width="20" height="20"> jconsole-web</strong>
+  <h1 class="brand"><img src="favicon.svg" alt="" width="20" height="20"> jconsole-web</h1>
   <span id="dot" class="dot" role="img" aria-label="Connection state: idle" title="connection state"></span>
   <select id="vm" aria-label="JVM"></select>
   <button id="refresh" type="button" title="Refresh the JVM list" aria-label="Refresh the JVM list">&#8635;</button>
@@ -53,6 +53,7 @@
   <p id="banner" class="banner" role="alert" hidden></p>
 
   <section id="tab-overview">
+    <h2 class="sr-only">Overview</h2>
     <div id="stats" class="stats">
       <div class="stat"><span class="k">Uptime</span><span class="v" id="s-uptime">–</span></div>
       <div class="stat"><span class="k">Heap used</span><span class="v" id="s-heap">–</span><div class="meter"><span id="m-heap"></span></div></div>
@@ -80,16 +81,20 @@
   </section>
 
   <section id="tab-memory" hidden>
+    <h2 class="sr-only">Memory</h2>
     <div class="row"><button id="gcBtn" type="button" hidden>Perform GC</button><span id="gcInfo" class="muted"></span></div>
     <table id="poolTable"><thead><tr><th>Pool</th><th>Type</th><th>Used</th><th>Committed</th><th>Max</th><th>Peak used</th><th class="bar">Usage</th></tr></thead><tbody></tbody></table>
   </section>
 
   <section id="tab-threads" hidden>
+    <h2 class="sr-only">Threads</h2>
     <div class="row">
       <input id="threadFilter" placeholder="Filter by name or state" aria-label="Filter threads">
-      <span id="stateChips" class="chips"></span>
       <button id="threadRefresh" type="button">Refresh</button>
       <a id="threadDump" href="#" class="button">Thread dump</a>
+    </div>
+    <div class="row">
+      <span id="stateChips" class="chips" role="group" aria-label="Show threads in one state"><button type="button" class="chip st-RUNNABLE" disabled>RUNNABLE 0</button><button type="button" class="chip st-BLOCKED" disabled>BLOCKED 0</button><button type="button" class="chip st-WAITING" disabled>WAITING 0</button><button type="button" class="chip st-TIMED_WAITING" disabled>TIMED_WAITING 0</button><button type="button" class="chip st-NEW" disabled>NEW 0</button><button type="button" class="chip st-TERMINATED" disabled>TERMINATED 0</button></span>
       <span id="threadInfo" class="muted"></span>
     </div>
     <form id="compareForm" class="row compare-form" autocomplete="off">
@@ -112,6 +117,7 @@
   </section>
 
   <section id="tab-mbeans" hidden>
+    <h2 class="sr-only">MBeans</h2>
     <div class="split">
       <div>
         <div class="row">
@@ -127,6 +133,7 @@
   </section>
 
   <section id="tab-summary" hidden>
+    <h2 class="sr-only">VM summary</h2>
     <div class="row">
       <button id="snapshotBtn" type="button">Download snapshot</button>
       <span id="snapshotMsg" class="muted" role="status">One JSON file with this summary, memory pools, threads, a thread dump, VM flags and heap layout, for a support ticket. Values named like passwords, tokens or keys are replaced.</span>
@@ -135,6 +142,7 @@
   </section>
 
   <section id="tab-dcmd" hidden>
+    <h2 class="sr-only">Diagnostic commands</h2>
     <form id="dcmdForm" class="row" autocomplete="off">
       <label>Command <select id="dcmdCmd" name="command"></select></label>
       <label id="dcmdChoiceBox" hidden>Options <select id="dcmdChoice"></select></label>
@@ -150,6 +158,7 @@
   </section>
 
   <section id="tab-jfr" hidden>
+    <h2 class="sr-only">Flight Recorder</h2>
     <form id="jfrForm" class="row" autocomplete="off">
       <label>Name <input name="name" value="jconsole-web" maxlength="64" required pattern="[A-Za-z0-9 ._\-]{1,64}"></label>
       <label>Settings <select name="configuration" id="jfrConfig"></select></label>
@@ -163,13 +172,14 @@
   </section>
 
   <section id="tab-dashboard" hidden>
+    <h2 class="sr-only">All JVMs</h2>
     <div class="row">
       <span id="dashInfo" class="muted" role="status"></span>
       <span class="spacer"></span>
       <button id="dashRefresh" type="button">Refresh</button>
     </div>
-    <table id="dashTable"><thead><tr><th>JVM</th><th>State</th><th>Heap</th><th class="spark-col">Heap trend</th><th class="num">CPU</th><th class="spark-col">CPU trend</th><th class="num">Threads</th><th class="num">Deadlocked</th><th class="num">GC time</th><th class="num">Uptime</th></tr></thead><tbody></tbody></table>
     <p class="muted">This JVM, the configured targets, added connections and the local JVMs already opened, every 5 s. A local JVM is read only once you open it, since that attaches to it.</p>
+    <table id="dashTable"><thead><tr><th>JVM</th><th>State</th><th>Heap</th><th class="spark-col">Heap trend</th><th class="num">CPU</th><th class="spark-col">CPU trend</th><th class="num">Threads</th><th class="num">Deadlocked</th><th class="num">GC time</th><th class="num">Uptime</th></tr></thead><tbody></tbody></table>
   </section>
 </main>
 <footer>jconsole-web <span id="ver"></span> &middot; by <a href="https://github.com/hbenali" target="_blank" rel="noopener noreferrer">Houssem Ben Ali</a> &middot; <a href="https://hbenali.ovh" target="_blank" rel="noopener noreferrer">hbenali.ovh</a> &middot; <a href="https://github.com/hbenali/jconsole-web" target="_blank" rel="noopener noreferrer">source</a> &middot; MIT</footer>
