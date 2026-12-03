@@ -64,6 +64,10 @@ final class Config {
     final List<String> allowAttributes = new ArrayList<>();
     String jmxPasswordFile;
     String oidcClientSecretFile;
+    String tlsCert;
+    String tlsKey;
+    /** The loaded certificate and key, set by {@link #validate()} when --tls-cert/--tls-key are given. */
+    Tls tls;
 
     static final String USAGE = """
             Usage: jconsole-web [options]
@@ -77,6 +81,9 @@ final class Config {
                   --allowed-origin O   extra Origin accepted for state-changing requests (repeatable)
                   --public-url URL     external URL of the console (needed for oidc; sets Secure cookies for https)
                   --base-path PATH     serve under a URL prefix such as /jconsole (default /; for a proxy that keeps the prefix)
+                  --tls-cert FILE      serve https: PEM certificate chain, the server's certificate first
+                  --tls-key FILE       its PEM private key, unencrypted PKCS#8 (BEGIN PRIVATE KEY); read at start
+                                       only, restart after renewing (both options or neither)
 
             JVMs
               -t, --target NAME=URL    add a remote JMX target, e.g.
@@ -145,7 +152,8 @@ final class Config {
             "oidc-allow-any", "insecure-allow-anonymous", "no-serial-filter");
     private static final List<String> ENV_VALUES = List.of("host", "port", "interval", "token", "token-file", "jmx-user",
             "jmx-password-file", "public-url", "base-path", "auth", "users-file", "ldap-url", "ldap-dn-template", "auth-header",
-            "oidc-issuer", "oidc-client-id", "oidc-client-secret-file", "oidc-scopes", "oidc-user-claim", "oidc-group-claim");
+            "oidc-issuer", "oidc-client-id", "oidc-client-secret-file", "oidc-scopes", "oidc-user-claim", "oidc-group-claim",
+            "tls-cert", "tls-key");
     private static final List<String> ENV_LISTS = List.of("allowed-host", "allowed-origin", "target", "trusted-proxy",
             "admin-user", "allowed-user", "allowed-email-domain", "allowed-group", "connect-allow-host");
     /** Lists whose items contain commas themselves (ObjectName patterns): one item per line. */
@@ -282,6 +290,8 @@ final class Config {
                         case "--allowed-origin" -> c.allowedOrigins.add(val.replaceAll("/+$", "").toLowerCase(Locale.ROOT));
                         case "--public-url" -> c.publicUrl = val;
                         case "--base-path" -> c.basePath = normalizeBasePath(val);
+                        case "--tls-cert" -> c.tlsCert = val;
+                        case "--tls-key" -> c.tlsKey = val;
                         case "--auth" -> c.auth = val.toLowerCase(Locale.ROOT);
                         case "--users-file" -> c.usersFile = val;
                         case "--ldap-url" -> c.ldapUrl = val;
@@ -342,17 +352,17 @@ final class Config {
 
     /**
      * A warning when passwords or tokens would cross the network in clear: a non-loopback bind with a secret-based
-     * mode and no https --public-url. Not refused, because TLS is often terminated by a proxy in front; that proxy then
+     * mode, no built-in TLS and no https --public-url. Not refused, because TLS is often terminated by a proxy in front; that proxy then
      * has to be reached over a network the operator trusts.
      */
     String plainTextSecretsWarning() {
         boolean secrets = auth.equals("token") || auth.equals("basic") || auth.equals("form");
-        boolean https = publicUrl != null && publicUrl.regionMatches(true, 0, "https://", 0, 8);
+        boolean https = tlsCert != null || publicUrl != null && publicUrl.regionMatches(true, 0, "https://", 0, 8);
         if (!secrets || https || isLoopback(host)) {
             return null;
         }
         return "--auth " + auth + " on " + host + " over plain http: passwords and tokens cross the network in clear. "
-                + "Terminate TLS in a reverse proxy and set --public-url https://...";
+                + "Use --tls-cert/--tls-key, or terminate TLS in a reverse proxy and set --public-url https://...";
     }
 
     static boolean isLoopback(String host) {
@@ -381,6 +391,13 @@ final class Config {
                     + "which writes it permits");
         }
         WritePolicy.of(allowOperations, allowAttributes); // refuses bad entries at start
+        if ((tlsCert == null) != (tlsKey == null)) {
+            throw new IllegalArgumentException("--tls-cert and --tls-key go together: give both (" + envName("tls-cert")
+                    + " / " + envName("tls-key") + ") or neither");
+        }
+        if (tlsCert != null) {
+            tls = Tls.load(Path.of(tlsCert), Path.of(tlsKey), java.time.Instant.now());
+        }
         for (String p : trustedProxies) {
             // every mode: a trusted proxy's X-Forwarded-For picks the throttle key, in header mode also the user
             if (Cidr.parse(p).tooWide()) {

@@ -3,6 +3,7 @@
 JMX can run arbitrary code in the JVM it manages, so **write access is shell access**. The defaults are tight:
 
 - listens on `127.0.0.1` only;
+- serves https itself with `--tls-cert`/`--tls-key` (see below), or behind a TLS proxy;
 - always asks for sign-in (`--auth none` is refused off loopback);
 - read-only (`--allow-write` is opt-in, and per-user roles can limit it further);
 - only the JVMs you list or that run locally (`--allow-connect` is opt-in).
@@ -17,7 +18,21 @@ JMX can run arbitrary code in the JVM it manages, so **write access is shell acc
 | an SSO provider (Keycloak, Entra ID, Okta, ...) | `oidc` |
 | SAML, Kerberos, mTLS or another proxy-side login | `header` behind that proxy, with `--trusted-proxy` |
 
+### Built-in TLS
+
+A reverse proxy is optional: `--tls-cert FILE --tls-key FILE` (env `JCONSOLE_WEB_TLS_CERT` / `JCONSOLE_WEB_TLS_KEY`)
+serve https on the same port, TLS 1.3/1.2 with forward-secret AEAD suites only, no client certificates. The certificate
+file is PEM, server certificate first; the key is unencrypted PKCS#8 (`BEGIN PRIVATE KEY`), RSA, EC or Ed25519. Other key
+forms are refused with the conversion command (`openssl pkcs8 -topk8 -nocrypt -in KEY.pem -out key-pkcs8.pem`). At start
+the key must match the certificate (sign/verify of a random nonce) and the certificate must be valid now; expiry within
+30 days and a key file readable by group or others are warned about. With TLS on, cookies are `Secure` and `__Host-`,
+responses carry `Strict-Transport-Security: max-age=31536000` (no `includeSubDomains`/`preload`: sibling hosts are not
+ours to pin), and a state-changing request needs an `https://` Origin. The files are read once; restart after renewing.
+`/healthz` is served over the same TLS port.
+
 ### Behind a reverse proxy
+
+Optional (see above), but the place for HTTP/2, ACME automation or sharing a port.
 
 - Terminate TLS at the proxy; give jconsole-web `--public-url https://...` so cookies are `Secure` and OIDC redirects are right.
 - Keep the original `Host` (`proxy_set_header Host $host`) and add it with `--allowed-host`, or list the origin with `--allowed-origin`.

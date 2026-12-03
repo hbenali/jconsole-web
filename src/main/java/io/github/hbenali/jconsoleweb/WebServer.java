@@ -3,6 +3,9 @@ package io.github.hbenali.jconsoleweb;
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.sun.net.httpserver.HttpsConfigurator;
+import com.sun.net.httpserver.HttpsParameters;
+import com.sun.net.httpserver.HttpsServer;
 import io.github.hbenali.jconsoleweb.Auth.AuthException;
 import io.github.hbenali.jconsoleweb.Auth.Principal;
 import java.io.ByteArrayOutputStream;
@@ -54,6 +57,8 @@ final class WebServer {
     private final Set<String> allowedOrigins = new HashSet<>();
     private final boolean enforceHost;
     private final boolean secureCookies;
+    /** Built-in TLS (--tls-cert/--tls-key), or null for plain http. */
+    private final Tls tls;
     /** __Host- cookies (Secure, Path=/, no Domain) cannot be set or overwritten by a sibling subdomain. */
     private final String sessionCookieName;
     private final String oidcCookieName;
@@ -70,7 +75,12 @@ final class WebServer {
         this.enforceHost = loopback || !cfg.allowedHosts.isEmpty();
         allowedHosts.addAll(cfg.allowedHosts);
         allowedOrigins.addAll(cfg.allowedOrigins);
-        boolean secure = false;
+        if (cfg.tlsCert != null && cfg.tls == null) {
+            cfg.validate(); // loads and checks the certificate and key
+        }
+        this.tls = cfg.tls;
+        // served over TLS here, or (per the public URL) by a TLS proxy in front: either way the browser sees https
+        boolean secure = tls != null;
         if (cfg.publicUrl != null) {
             URI u = URI.create(cfg.publicUrl);
             allowedHosts.add((u.getPort() >= 0 ? u.getHost() + ":" + u.getPort() : u.getHost()).toLowerCase(Locale.ROOT));
@@ -81,7 +91,7 @@ final class WebServer {
                     || (u.getPort() == 80 && "http".equalsIgnoreCase(u.getScheme()));
             allowedOrigins.add((u.getScheme() + "://" + u.getHost() + (defaultPort ? "" : ":" + u.getPort()))
                     .toLowerCase(Locale.ROOT));
-            secure = "https".equals(u.getScheme());
+            secure |= "https".equals(u.getScheme());
         }
         this.secureCookies = secure;
         // Over https the cookies are always __Host- (Path=/): a sibling subdomain can neither set nor overwrite them,
@@ -104,7 +114,19 @@ final class WebServer {
         // short, and put a request-buffering reverse proxy in front of any exposed deployment.
         System.setProperty("sun.net.httpserver.maxReqTime", "10");
         System.setProperty("sun.net.httpserver.idleInterval", "30");
-        http = HttpServer.create(new InetSocketAddress(cfg.host, cfg.port), 128);
+        InetSocketAddress addr = new InetSocketAddress(cfg.host, cfg.port);
+        if (tls != null) {
+            HttpsServer https = HttpsServer.create(addr, 128);
+            https.setHttpsConfigurator(new HttpsConfigurator(tls.context()) {
+                @Override
+                public void configure(HttpsParameters params) {
+                    params.setSSLParameters(Tls.serverParameters(getSSLContext()));
+                }
+            });
+            http = https;
+        } else {
+            http = HttpServer.create(addr, 128);
+        }
         // A fixed pool with a bounded queue (a pool with a queue only grows past its core size once the queue is full):
         // a flood of slow connections cannot create unbounded threads; excess work is dropped.
         ThreadPoolExecutor tp = new ThreadPoolExecutor(64, 64, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>(1024), r -> {
@@ -138,6 +160,11 @@ final class WebServer {
         boolean aborted = false;
         try {
             securityHeaders(ex.getResponseHeaders());
+            if (tls != null) {
+                // every response on this port went over TLS. No includeSubDomains/preload: other services on sibling
+                // names are not ours to decide for.
+                ex.getResponseHeaders().set("Strict-Transport-Security", "max-age=31536000");
+            }
             if (ex.getRequestURI().getRawPath().equals("/healthz")) {
                 // container health checks: no sign-in, no Host check, outside the base path; says nothing but "ok"
                 if (ex.getRequestMethod().equals("GET") || ex.getRequestMethod().equals("HEAD")) {
@@ -345,6 +372,9 @@ final class WebServer {
             }
             try {
                 URI o = URI.create(origin);
+                if (tls != null && !"https".equalsIgnoreCase(o.getScheme())) {
+                    return false; // this port speaks only https: an http origin with the same host:port is another site
+                }
                 String host = o.getHost() == null ? "" : o.getHost();
                 String authority = o.getPort() >= 0 ? host + ":" + o.getPort() : host;
                 if (host.contains(":")) {

@@ -22,6 +22,24 @@ docker run --rm -p 8080:8080 -e JCONSOLE_WEB_TOKEN=change-me-please hbenali/jcon
 The same image is on GHCR as `ghcr.io/hbenali/jconsoleweb`. Images run as a non-root user and are built for amd64 and arm64
 with SBOM and provenance attestations. Inside a container there are no other local JVMs, so list remote ones with `--target`.
 
+### Docker with https
+
+Mount the certificate and key read-only and point the TLS options at them (the container runs as uid 10001, which must be
+able to read the key: `chown 10001 key.pem && chmod 600 key.pem`, or a secret mount with that owner):
+
+```sh
+docker run --rm -p 8443:8080 -e JCONSOLE_WEB_TOKEN_FILE=/run/secrets/token \
+  -v /etc/jcw/token:/run/secrets/token:ro \
+  -v /etc/jcw/tls:/tls:ro -e JCONSOLE_WEB_TLS_CERT=/tls/fullchain.pem -e JCONSOLE_WEB_TLS_KEY=/tls/key.pem \
+  hbenali/jconsoleweb --target 'app=service:jmx:rmi:///jndi/rmi://host:9010/jmxrmi'
+```
+
+Then open `https://your-host:8443/`. The image's `HEALTHCHECK` tries `http://127.0.0.1:8080/healthz` and then
+`https://127.0.0.1:8080/healthz` (busybox `wget --no-check-certificate`: the certificate names your host, not
+127.0.0.1, and this is only a loopback liveness probe), so it works with
+TLS on or off; with `-p`/`--port` other than 8080 override it (`--health-cmd`). Restart the container after renewing the
+certificate.
+
 ## From source
 
 ```sh

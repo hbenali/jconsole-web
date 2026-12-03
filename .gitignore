@@ -19,6 +19,8 @@ coverage/
 .env
 .env.*
 *.pem
+# throwaway test-only certificates and keys (see src/test/resources/tls/README.md)
+!src/test/resources/tls/*.pem
 *.key
 
 # build output

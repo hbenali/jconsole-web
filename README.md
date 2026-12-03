@@ -79,6 +79,7 @@ Local JVMs need nothing: jconsole-web attaches and starts the management agent i
 | `--auth MODE` | `token` (default), `none`, `basic`, `form`, `header`, `oidc` |
 | `--public-url URL` | external URL (needed for `oidc`; `https` makes cookies `Secure`) |
 | `--base-path PATH` | serve under a URL prefix such as `/jconsole` (default `/`); for a proxy that does not strip the prefix. With `oidc`, `--public-url` must end with it (checked at start) |
+| `--tls-cert FILE` / `--tls-key FILE` | serve https itself: PEM certificate chain (server certificate first) and its unencrypted PKCS#8 key; both or neither, see [TLS](#tls) |
 
 ### Environment variables and secrets
 
@@ -120,7 +121,32 @@ cookies are `__Host-` cookies (`Path=/`; under `--base-path` the prefix goes int
 backend on that host receives them: share a host only with backends you trust). `GET /healthz`
 answers `ok` without sign-in for container health checks (the Docker image declares a `HEALTHCHECK` on it) and says
 nothing else. A secret-based mode bound to a non-loopback address without an `https` `--public-url` prints a warning
-at start: put TLS in front.
+at start: use `--tls-cert`/`--tls-key` or put TLS in front.
+
+### TLS
+
+jconsole-web can serve https itself, no proxy needed:
+
+```sh
+java -jar jconsole-web.jar --host 0.0.0.0 --tls-cert /etc/jcw/fullchain.pem --tls-key /etc/jcw/key.pem
+```
+
+- `--tls-cert` (`JCONSOLE_WEB_TLS_CERT`): PEM certificates, the server's own first, then the intermediates (a Let's
+  Encrypt `fullchain.pem` is right). `--tls-key` (`JCONSOLE_WEB_TLS_KEY`): its private key, RSA, EC or Ed25519, as
+  unencrypted PKCS#8 (`-----BEGIN PRIVATE KEY-----`). A `BEGIN RSA PRIVATE KEY` / `BEGIN EC PRIVATE KEY` key or an
+  encrypted one is refused with the command that converts it: `openssl pkcs8 -topk8 -nocrypt -in KEY.pem -out key-pkcs8.pem`.
+  Both are file paths, so the environment variables carry no secret. Keep the key file `chmod 600`: a key readable by its
+  group or everyone is warned about at start.
+- Checked at start: the key matches the certificate (a nonce is signed and verified), the certificate is valid now (an
+  expired one is refused, one expiring within 30 days is warned about).
+- TLS 1.3 and 1.2 only, forward-secret AEAD cipher suites only (ECDHE with AES-GCM or ChaCha20-Poly1305 for 1.2), no
+  client certificates. Plain http on the same port fails the handshake; there is no http listener and no redirect.
+- With TLS on, cookies are `Secure` `__Host-` cookies, every response has `Strict-Transport-Security: max-age=31536000`
+  (no `includeSubDomains`, no `preload`), a state-changing request must come from an `https://` origin, and the
+  plain-http warning is not printed.
+- The files are read once: after renewing the certificate, **restart** jconsole-web.
+- A reverse proxy is still the place for HTTP/2, ACME automation or several services on one port; then leave these
+  options out and give `--public-url https://...` instead.
 
 | Mode | How it works |
 | --- | --- |
@@ -167,7 +193,7 @@ location / {
 
 JMX can run arbitrary code in the target JVM (for example through `DiagnosticCommand` or MLet), so treat write access
 like shell access. Defaults are deliberately tight: loopback only, authentication always on, no writes, no arbitrary
-JMX URLs. Put TLS in front when it leaves your machine (a reverse proxy), and see [SECURITY.md](SECURITY.md).
+JMX URLs. Use TLS when it leaves your machine (`--tls-cert`/`--tls-key` or a reverse proxy), and see [SECURITY.md](SECURITY.md).
 
 - **Audit log**: sign-ins, failed sign-ins, writes (GC, attribute set, operation invoke, connect) and refused writes
   are logged on standard error as `audit event=... user=... ip=...`. Written values are never logged, and client-supplied

@@ -22,6 +22,13 @@ public final class Main {
         }
     }
 
+    /** The URL the console answers on, as printed at start. */
+    static String url(Config cfg, int port) {
+        String shown = cfg.host.equals("0.0.0.0") || cfg.host.equals("::") ? "localhost" : cfg.host;
+        String hostPart = shown.contains(":") ? "[" + shown + "]" : shown;
+        return (cfg.tlsCert != null ? "https://" : "http://") + hostPart + ":" + port + cfg.basePath + "/";
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length >= 1 && args[0].equals("hash-password")) {
             Passwords.cli();
@@ -79,13 +86,17 @@ public final class Main {
             targets.close();
         }, "shutdown"));
 
-        String shown = cfg.host.equals("0.0.0.0") || cfg.host.equals("::") ? "localhost" : cfg.host;
-        String hostPart = shown.contains(":") ? "[" + shown + "]" : shown;
-        System.out.println("jconsole-web " + version() + " listening on http://" + hostPart + ":" + server.port() + cfg.basePath + "/");
+        String url = url(cfg, server.port());
+        System.out.println("jconsole-web " + version() + " listening on " + url);
+        if (cfg.tls != null) {
+            for (String w : cfg.tls.warnings()) {
+                System.out.println("WARNING: " + w);
+            }
+        }
         switch (cfg.auth) {
             case "token" -> {
                 if (cfg.tokenGenerated) {
-                    System.out.println("Open http://" + hostPart + ":" + server.port() + cfg.basePath + "/#token=" + cfg.token);
+                    System.out.println("Open " + url + "#token=" + cfg.token);
                 } else {
                     System.out.println("Sign in with the configured token.");
                 }

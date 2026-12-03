@@ -21,8 +21,11 @@ COPY target/jconsole-web-*.jar /app/jconsole-web.jar
 USER 10001:10001
 EXPOSE 8080
 # /healthz answers "ok" without sign-in (and nothing else). Adjust the port if you pass -p.
+# Plain http first; with --tls-cert/--tls-key the same port speaks https only, so fall back to that. The certificate
+# is not checked there (it names the public host, not 127.0.0.1): a loopback liveness probe, not a trust decision.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-  CMD wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1
+  CMD wget -q -O /dev/null http://127.0.0.1:8080/healthz \
+   || wget -q --no-check-certificate -O /dev/null https://127.0.0.1:8080/healthz || exit 1
 # Inside a container the only local JVM is this one, so list remote targets with --target
 # or pass --allow-connect. The access token is printed to the log unless JCONSOLE_WEB_TOKEN is set.
 # JVM flags come from JCONSOLE_WEB_JAVA_OPTS (heap, GC, -D properties...). Split on spaces, no globbing.
