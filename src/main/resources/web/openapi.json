@@ -1,0 +1,2900 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "jconsole-web API",
+    "version": "0.7.0",
+    "summary": "Monitor and manage Java JVMs over JMX.",
+    "description": "The JSON API behind the jconsole-web page. Every path is relative to the server's --base-path.\n\nSign-in depends on --auth: a bearer token or the session cookie (token, form, oidc), Basic auth (basic), a header set by a trusted proxy (header), or none.\n\nReads (GET) are open to every signed-in user. Writes (operations marked x-jcw-write) need --allow-write and an admin, must be JSON, come from the same origin, and are audited; --allow-operation and --allow-attribute narrow them further.\n\nEvery value read from a JVM is bounded in size; errors are {\"error\": \"...\"}.",
+    "license": {
+      "name": "MIT",
+      "identifier": "MIT"
+    }
+  },
+  "externalDocs": {
+    "url": "https://github.com/hbenali/jconsole-web"
+  },
+  "servers": [
+    {
+      "url": "/",
+      "description": "This server (under its --base-path)"
+    }
+  ],
+  "security": [
+    {
+      "bearerToken": []
+    },
+    {
+      "sessionCookie": []
+    },
+    {
+      "basic": []
+    }
+  ],
+  "tags": [
+    {
+      "name": "Server",
+      "description": "Sign-in, health, metrics, this API's description."
+    },
+    {
+      "name": "JVMs",
+      "description": "The JVMs this server can monitor."
+    },
+    {
+      "name": "Live",
+      "description": "Server-Sent Event streams and single samples."
+    },
+    {
+      "name": "JVM",
+      "description": "One JVM: summary, memory pools, snapshot."
+    },
+    {
+      "name": "Threads",
+      "description": "Threads, stacks, dumps and dump comparison."
+    },
+    {
+      "name": "MBeans",
+      "description": "MBean tree, details and numeric values for charts."
+    },
+    {
+      "name": "Diagnostics",
+      "description": "Diagnostic commands (jcmd over JMX)."
+    },
+    {
+      "name": "Flight Recorder",
+      "description": "JFR recordings (admins with --allow-write)."
+    },
+    {
+      "name": "Write",
+      "description": "Changes to a JVM: --allow-write, an admin, same origin, audited."
+    }
+  ],
+  "paths": {
+    "/api/info": {
+      "get": {
+        "operationId": "getInfo",
+        "summary": "Who is signed in and what they may do",
+        "description": "",
+        "tags": [
+          "Server"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Info"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/vms": {
+      "get": {
+        "operationId": "listVms",
+        "summary": "List JVMs",
+        "description": "This JVM (self), the --target JVMs, JVMs added with connect, and local JVMs (unless --no-local).",
+        "tags": [
+          "JVMs"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Vm"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/dashboard": {
+      "get": {
+        "operationId": "getDashboard",
+        "summary": "All JVMs at a glance",
+        "description": "One row per JVM. Local JVMs are read only once someone opened them. Cached for 3 s; each JVM gets 5 s.",
+        "tags": [
+          "JVMs"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "vms": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/DashboardRow"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/openapi.json": {
+      "get": {
+        "operationId": "getOpenApi",
+        "summary": "This API description",
+        "description": "OpenAPI 3.1.",
+        "tags": [
+          "Server"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/vms/connect": {
+      "post": {
+        "operationId": "connectVm",
+        "summary": "Add a JVM by JMX URL",
+        "description": "Needs --allow-connect and an admin. The password is used to connect and never stored or logged.",
+        "tags": [
+          "JVMs"
+        ],
+        "responses": {
+          "200": {
+            "description": "Connected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooMany"
+          },
+          "502": {
+            "$ref": "#/components/responses/JvmLost"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Connect"
+              }
+            }
+          }
+        },
+        "x-jcw-write": true
+      }
+    },
+    "/api/vms/{id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/vm"
+        }
+      ],
+      "delete": {
+        "operationId": "closeVm",
+        "summary": "Close a JVM's connection",
+        "description": "Admins only; an added JVM is removed from the list.",
+        "tags": [
+          "JVMs"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "x-jcw-write": true
+      }
+    },
+    "/api/vms/{id}/stream": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/vm"
+        }
+      ],
+      "get": {
+        "operationId": "streamSamples",
+        "summary": "Live samples (Server-Sent Events)",
+        "description": "A Sample every --interval, as `data:` events, with the GC events since the previous one. Counts against the user's live streams (4 per user, 16 in all).",
+        "tags": [
+          "Live"
+        ],
+        "responses": {
+          "200": {
+            "description": "text/event-stream of Sample objects",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                },
+                "x-event-schema": {
+                  "$ref": "#/components/schemas/Sample"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooMany"
+          },
+          "502": {
+            "$ref": "#/components/responses/JvmLost"
+          }
+        }
+      }
+    },
+    "/api/vms/{id}/sample": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/vm"
+        }
+      ],
+      "get": {
+        "operationId": "getSample",
+        "summary": "One sample",
+        "description": "As one event of the stream, without gcEvents.",
+        "tags": [
+          "Live"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sample"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/JvmLost"
+          }
+        }
+      }
+    },
+    "/api/vms/{id}/summary": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/vm"
+        }
+      ],
+      "get": {
+        "operationId": "getSummary",
+        "summary": "VM summary",
+        "description": "VM, OS, arguments, class path and system properties (which can hold secrets).",
+        "tags": [
+          "JVM"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Summary"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/JvmLost"
+          }
+        }
+      }
+    },
+    "/api/vms/{id}/memory": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/vm"
+        }
+      ],
+      "get": {
+        "operationId": "getMemoryPools",
+        "summary": "Memory pools",
+        "description": "",
+        "tags": [
+          "JVM"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MemoryPool"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/JvmLost"
+          }
+        }
+      }
+    },
+    "/api/vms/{id}/gc": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/vm"
+        }
+      ],
+      "post": {
+        "operationId": "runGc",
+        "summary": "Run a garbage collection",
+        "description": "java.lang:type=Memory#gc: a write (--allow-write, an admin, listed by --allow-operation when that is set). Audited.",
+        "tags": [
+          "Write"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/JvmLost"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "x-jcw-write": true
+      }
+    },
+    "/api/vms/{id}/threads": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/vm"
+        }
+      ],
+      "get": {
+        "operationId": "listThreads",
+        "summary": "Threads",
+        "description": "",
+        "tags": [
+          "Threads"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Threads"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/JvmLost"
+          }
+        }
+      }
+    },
+    "/api/vms/{id}/threads/dump": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/vm"
+        }
+      ],
+      "get": {
+        "operationId": "getThreadDump",
+        "summary": "Thread dump",
+        "description": "As jstack prints it.",
+        "tags": [
+          "Threads"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/JvmLost"
+          }
+        }
+      }
+    },
+    "/api/vms/{id}/threads/samples": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/vm"
+        },
+        {
+          "name": "count",
+          "in": "query",
+          "schema": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 5,
+            "default": 3
+          }
+        },
+        {
+          "name": "intervalMs",
+          "in": "query",
+          "schema": {
+            "type": "integer",
+            "minimum": 500,
+            "maximum": 5000,
+            "default": 2000
+          }
+        }
+      ],
+      "get": {
+        "operationId": "compareThreads",
+        "summary": "Compare thread dumps",
+        "description": "count samples intervalMs apart, and what stayed the same: stuck, blocked and hot threads. At most two run at once server-wide.",
+        "tags": [
+          "Threads"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadSamples"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooMany"
+          },
+          "502": {
+            "$ref": "#/components/responses/JvmLost"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/api/vms/{id}/threads/{tid}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/vm"
+        },
+        {
+          "name": "tid",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getThread",
+        "summary": "One thread with its stack",
+        "description": "",
+        "tags": [
+          "Threads"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Thread"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such JVM, or the thread has ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "502": {
+            "$ref": "#/components/responses/JvmLost"
+          }
+        }
+      }
+    },
+    "/api/vms/{id}/mbeans": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/vm"
+        }
+      ],
+      "get": {
+        "operationId": "listMBeans",
+        "summary": "MBean names by domain",
+        "description": "",
+        "tags": [
+          "MBeans"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MBeanDomain"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/JvmLost"
+          }
+        }
+      }
+    },
+    "/api/vms/{id}/mbean": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/vm"
+        },
+        {
+          "name": "name",
+          "in": "query",
+          "required": true,
+          "description": "The MBean's ObjectName.",
+          "schema": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "example": "java.lang:type=Memory"
+        }
+      ],
+      "get": {
+        "operationId": "getMBean",
+        "summary": "One MBean",
+        "description": "Attributes with their values, operations, and the notifications it declares.",
+        "tags": [
+          "MBeans"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MBean"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/JvmLost"
+          }
+        }
+      }
+    },
+    "/api/vms/{id}/attribute": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/vm"
+        }
+      ],
+      "post": {
+        "operationId": "setAttribute",
+        "summary": "Set an attribute",
+        "description": "A write: --allow-write, an admin, and listed by --allow-attribute when that is set. Audited.",
+        "tags": [
+          "Write"
+        ],
+        "responses": {
+          "200": {
+            "description": "The value now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "value": {}
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/JvmLost"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetAttribute"
+              }
+            }
+          }
+        },
+        "x-jcw-write": true
+      }
+    },
+    "/api/vms/{id}/invoke": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/vm"
+        }
+      ],
+      "post": {
+        "operationId": "invokeOperation",
+        "summary": "Invoke an operation",
+        "description": "A write: --allow-write, an admin, and listed by --allow-operation when that is set. Audited.",
+        "tags": [
+          "Write"
+        ],
+        "responses": {
+          "200": {
+            "description": "The result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "result": {}
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/JvmLost"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Invoke"
+              }
+            }
+          }
+        },
+        "x-jcw-write": true
+      }
+    },
+    "/api/vms/{id}/notifications": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/vm"
+        },
+        {
+          "name": "name",
+          "in": "query",
+          "required": true,
+          "description": "The MBean's ObjectName.",
+          "schema": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "example": "java.lang:type=Memory"
+        }
+      ],
+      "get": {
+        "operationId": "subscribeNotifications",
+        "summary": "Subscribe to an MBean's notifications (Server-Sent Events)",
+        "description": "First `event: subscribed` with {name}, then `data:` events {notifications: [Notification], dropped, lost}: dropped counts those this server could not queue (at most 1 MB waits), lost those the JMX connector lost (the JVM's buffer overflowed, or their data uses application classes the deserialization filter refuses). A comment every 15 s keeps the stream open. One live stream of the user's 4. Refused for cross-site requests.",
+        "tags": [
+          "Live"
+        ],
+        "responses": {
+          "200": {
+            "description": "text/event-stream",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                },
+                "x-event-schema": {
+                  "type": "object",
+                  "properties": {
+                    "notifications": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Notification"
+                      }
+                    },
+                    "dropped": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "lost": {
+                      "type": "integer",
+                      "format": "int64"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooMany"
+          },
+          "502": {
+            "$ref": "#/components/responses/JvmLost"
+          }
+        }
+      }
+    },
+    "/api/vms/{id}/values": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/vm"
+        },
+        {
+          "name": "q",
+          "in": "query",
+          "required": true,
+          "description": "JSON array of WatchItem, at most 32.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/WatchItem"
+                },
+                "maxItems": 32
+              }
+            }
+          },
+          "example": "[{\"name\":\"java.lang:type=Memory\",\"attribute\":\"HeapMemoryUsage\",\"key\":\"used\"}]"
+        }
+      ],
+      "get": {
+        "operationId": "readValues",
+        "summary": "Read numeric attributes",
+        "description": "For charts: numbers only, one getAttributes per MBean, within 10 s.",
+        "tags": [
+          "MBeans"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Values"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/JvmLost"
+          },
+          "503": {
+            "$ref": "#/components/responses/Busy"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/api/vms/{id}/snapshot": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/vm"
+        }
+      ],
+      "get": {
+        "operationId": "downloadSnapshot",
+        "summary": "Download a snapshot for a support ticket",
+        "description": "One JSON file: summary, sample, memory pools, threads, a thread dump, VM flags and heap layout. Values named like passwords, tokens or keys, URL passwords and program arguments are replaced (by name: read it before sharing). Sent as an attachment. At most two at once, 90 s each; refused for cross-site requests.",
+        "tags": [
+          "JVM"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "headers": {
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "attachment; filename=jvm-<id>-<yyyyMMdd-HHmmss>.json"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Snapshot"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooMany"
+          },
+          "502": {
+            "$ref": "#/components/responses/JvmLost"
+          }
+        }
+      }
+    },
+    "/api/vms/{id}/dcmd": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/vm"
+        }
+      ],
+      "get": {
+        "operationId": "listDcmds",
+        "summary": "List diagnostic commands",
+        "description": "jcmd commands the JVM offers over JMX, and which this user may run.",
+        "tags": [
+          "Diagnostics"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DcmdList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/JvmLost"
+          }
+        }
+      },
+      "post": {
+        "operationId": "runDcmd",
+        "summary": "Run a diagnostic command",
+        "description": "Safe (read-only) commands: every signed-in user. Others are writes (--allow-write, an admin, --allow-operation). JSON only, same origin; audited. At most 4 run at once.",
+        "tags": [
+          "Diagnostics"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DcmdOutput"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooMany"
+          },
+          "502": {
+            "$ref": "#/components/responses/JvmLost"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DcmdRun"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/vms/{id}/jfr": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/vm"
+        }
+      ],
+      "get": {
+        "operationId": "listRecordings",
+        "summary": "Flight Recorder recordings",
+        "description": "Admins with --allow-write only.",
+        "tags": [
+          "Flight Recorder"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Jfr"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotAvailable"
+          },
+          "502": {
+            "$ref": "#/components/responses/JvmLost"
+          }
+        }
+      },
+      "post": {
+        "operationId": "controlRecording",
+        "summary": "Start, stop or close a recording",
+        "description": "Each action is checked against --allow-operation as the FlightRecorderMXBean operation it ends in. Audited.",
+        "tags": [
+          "Flight Recorder"
+        ],
+        "responses": {
+          "200": {
+            "description": "start returns {id}, the others {ok: true}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "integer",
+                          "format": "int64"
+                        }
+                      }
+                    },
+                    {
+                      "$ref": "#/components/schemas/Ok"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotAvailable"
+          },
+          "502": {
+            "$ref": "#/components/responses/JvmLost"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JfrAction"
+              }
+            }
+          }
+        },
+        "x-jcw-write": true
+      }
+    },
+    "/api/vms/{id}/jfr/{rid}/download": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/vm"
+        },
+        {
+          "name": "rid",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "downloadRecording",
+        "summary": "Download a recording (.jfr)",
+        "description": "Same-site only; at most two at once.",
+        "tags": [
+          "Flight Recorder"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "contentMediaType": "application/octet-stream"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooMany"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotAvailable"
+          },
+          "502": {
+            "$ref": "#/components/responses/JvmLost"
+          }
+        }
+      }
+    },
+    "/healthz": {
+      "get": {
+        "operationId": "health",
+        "summary": "Health check",
+        "description": "No sign-in; always 200 while the server runs.",
+        "tags": [
+          "Server"
+        ],
+        "responses": {
+          "200": {
+            "description": "ok",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "const": "ok\n"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Only GET and HEAD."
+          }
+        },
+        "security": []
+      }
+    },
+    "/metrics": {
+      "get": {
+        "operationId": "scrapeMetrics",
+        "summary": "Prometheus metrics",
+        "description": "Only when a metrics token is set (--metrics-token-file or JCONSOLE_WEB_METRICS_TOKEN), and only with that bearer token. Covers this JVM and the --target JVMs.",
+        "tags": [
+          "Server"
+        ],
+        "responses": {
+          "200": {
+            "description": "Prometheus text format",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Metrics token required."
+          },
+          "404": {
+            "description": "No metrics token is set: the endpoint is off."
+          },
+          "429": {
+            "description": "Too many wrong tokens."
+          }
+        },
+        "security": [
+          {
+            "metricsToken": []
+          }
+        ]
+      }
+    },
+    "/login": {
+      "post": {
+        "operationId": "login",
+        "summary": "Sign in (token or form mode)",
+        "description": "Sets the jcw_session cookie. Same origin only. Form posts are redirected to the page; JSON gets {ok: true}.",
+        "tags": [
+          "Server"
+        ],
+        "responses": {
+          "200": {
+            "description": "Signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            }
+          },
+          "303": {
+            "description": "Form sign-in: back to the page."
+          },
+          "401": {
+            "description": "Wrong token or password.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cross-origin request refused."
+          },
+          "429": {
+            "description": "Too many attempts; see Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "token": {
+                    "type": "string",
+                    "format": "password"
+                  },
+                  "username": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string",
+                    "format": "password"
+                  }
+                }
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "token": {
+                    "type": "string"
+                  },
+                  "username": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
+    "/logout": {
+      "post": {
+        "operationId": "logout",
+        "summary": "Sign out",
+        "description": "Ends the session and clears the cookie. Same origin only.",
+        "tags": [
+          "Server"
+        ],
+        "responses": {
+          "303": {
+            "description": "Back to the page."
+          },
+          "403": {
+            "description": "Cross-origin request refused."
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "What went wrong, for a person to read."
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "Ok": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "const": true
+          }
+        },
+        "required": [
+          "ok"
+        ]
+      },
+      "Info": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string"
+          },
+          "allowWrite": {
+            "type": "boolean",
+            "description": "This user may change attributes and invoke operations (--allow-write and an admin)."
+          },
+          "allowGc": {
+            "type": "boolean"
+          },
+          "allowConnect": {
+            "type": "boolean",
+            "description": "This user may add JVMs by JMX URL."
+          },
+          "intervalMs": {
+            "type": "integer",
+            "description": "How often the live stream samples."
+          },
+          "user": {
+            "type": "string"
+          },
+          "auth": {
+            "type": "string",
+            "description": "The sign-in mode",
+            "enum": [
+              "token",
+              "form",
+              "basic",
+              "oidc",
+              "header",
+              "none"
+            ]
+          },
+          "canSignOut": {
+            "type": "boolean"
+          }
+        }
+      },
+      "Vm": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Used in every /api/vms/{id} path.",
+            "pattern": "^[A-Za-z0-9]{1,24}$"
+          },
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "description": "self: this server's JVM; remote: a --target or a JVM added with connect; local: a JVM on this machine (attach).",
+            "enum": [
+              "self",
+              "remote",
+              "local"
+            ]
+          },
+          "detail": {
+            "type": "string",
+            "description": "The JMX URL, pid or 'this JVM'."
+          },
+          "connected": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DashboardRow": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "description": "up: read now; down: no answer (see error); idle: a local JVM nobody opened (not read, never attached); skipped: still stuck in an earlier read.",
+            "enum": [
+              "up",
+              "down",
+              "idle",
+              "skipped"
+            ]
+          },
+          "error": {
+            "type": "string"
+          },
+          "heapUsed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "heapCommitted": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "heapMax": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cpu": {
+            "type": "number",
+            "description": "Process CPU load, 0..1."
+          },
+          "threads": {
+            "type": "integer"
+          },
+          "deadlocked": {
+            "type": "integer"
+          },
+          "classes": {
+            "type": "integer"
+          },
+          "uptimeMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "gcCount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "gcTimeMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "ts": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was read (epoch ms)."
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "state"
+        ]
+      },
+      "MemoryUsage": {
+        "type": "object",
+        "description": "A MemoryUsage, in bytes; max is -1 when undefined.",
+        "properties": {
+          "init": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "used": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "committed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "max": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "Sample": {
+        "type": "object",
+        "properties": {
+          "ts": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "uptime": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "heap": {
+            "$ref": "#/components/schemas/MemoryUsage"
+          },
+          "nonHeap": {
+            "$ref": "#/components/schemas/MemoryUsage"
+          },
+          "threads": {
+            "type": "object",
+            "properties": {
+              "live": {
+                "type": "integer"
+              },
+              "peak": {
+                "type": "integer"
+              },
+              "daemon": {
+                "type": "integer"
+              },
+              "started": {
+                "type": "integer"
+              }
+            }
+          },
+          "classes": {
+            "type": "object",
+            "properties": {
+              "loaded": {
+                "type": "integer"
+              },
+              "total": {
+                "type": "integer"
+              },
+              "unloaded": {
+                "type": "integer"
+              }
+            }
+          },
+          "cpu": {
+            "type": "object",
+            "properties": {
+              "process": {
+                "type": "number",
+                "description": "0..1, or negative when unknown"
+              },
+              "system": {
+                "type": "number"
+              },
+              "processors": {
+                "type": "integer"
+              },
+              "load": {
+                "type": "number",
+                "description": "System load average."
+              }
+            }
+          },
+          "gc": {
+            "type": "object",
+            "properties": {
+              "count": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "timeMs": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "collectors": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "count": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "timeMs": {
+                      "type": "integer",
+                      "format": "int64"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "gcEvents": {
+            "description": "Only on the live stream: the collections since the previous sample (HotSpot GC notifications); null when the JVM sends none.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/GcEvent"
+            }
+          }
+        }
+      },
+      "GcEvent": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was received (epoch ms)."
+          },
+          "name": {
+            "type": "string",
+            "description": "The collector."
+          },
+          "action": {
+            "type": "string"
+          },
+          "cause": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "durationMs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "0 means below the JVM's 1 ms resolution."
+          },
+          "before": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Heap used before, bytes."
+          },
+          "after": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Heap used after, bytes."
+          },
+          "pause": {
+            "type": "boolean",
+            "description": "False for concurrent cycles (ZGC, Shenandoah)."
+          }
+        }
+      },
+      "Summary": {
+        "type": "object",
+        "properties": {
+          "vmName": {
+            "type": "string"
+          },
+          "vmVendor": {
+            "type": "string"
+          },
+          "vmVersion": {
+            "type": "string"
+          },
+          "specVersion": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "description": "pid@host"
+          },
+          "startTime": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "uptime": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "inputArguments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "classPath": {
+            "type": "string"
+          },
+          "libraryPath": {
+            "type": "string"
+          },
+          "bootClassPath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "os": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              },
+              "arch": {
+                "type": "string"
+              },
+              "processors": {
+                "type": "integer"
+              },
+              "physicalMemory": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "freePhysicalMemory": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "committedVirtualMemory": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "openFileDescriptors": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "maxFileDescriptors": {
+                "type": "integer",
+                "format": "int64"
+              }
+            }
+          },
+          "threads": {
+            "type": "object"
+          },
+          "classes": {
+            "type": "object"
+          },
+          "heap": {
+            "$ref": "#/components/schemas/MemoryUsage"
+          },
+          "nonHeap": {
+            "$ref": "#/components/schemas/MemoryUsage"
+          },
+          "pendingFinalization": {
+            "type": "integer"
+          },
+          "systemProperties": {
+            "type": "object",
+            "description": "Every system property of the JVM: they can hold secrets.",
+            "properties": {},
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "MemoryPool": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "HEAP",
+              "NON_HEAP"
+            ]
+          },
+          "usage": {
+            "$ref": "#/components/schemas/MemoryUsage"
+          },
+          "peak": {
+            "$ref": "#/components/schemas/MemoryUsage"
+          }
+        }
+      },
+      "ThreadRow": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "NEW",
+              "RUNNABLE",
+              "BLOCKED",
+              "WAITING",
+              "TIMED_WAITING",
+              "TERMINATED"
+            ]
+          },
+          "daemon": {
+            "type": "boolean"
+          },
+          "priority": {
+            "type": "integer"
+          },
+          "lock": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lockOwnerId": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "lockOwnerName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "blockedCount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "waitedCount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cpuMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "CPU time used so far, null when the JVM does not measure it."
+          }
+        }
+      },
+      "Threads": {
+        "type": "object",
+        "properties": {
+          "threads": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ThreadRow"
+            }
+          },
+          "deadlocked": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "Ids of deadlocked threads."
+          },
+          "cpuTime": {
+            "type": "boolean",
+            "description": "The JVM measures CPU time per thread."
+          },
+          "peak": {
+            "type": "integer"
+          },
+          "ts": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the CPU times were read (this server's clock): the difference between two reads gives CPU %."
+          }
+        }
+      },
+      "Thread": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "lock": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lockOwnerName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stack": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "At most 100 frames."
+          },
+          "lockedMonitors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ThreadSamples": {
+        "type": "object",
+        "properties": {
+          "samples": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "at": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "truncated": {
+                  "type": "boolean"
+                },
+                "threads": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          },
+          "analysis": {
+            "type": "object",
+            "properties": {
+              "common": {
+                "type": "integer"
+              },
+              "ignored": {
+                "type": "integer"
+              },
+              "cpuTime": {
+                "type": "boolean"
+              },
+              "elapsedMs": {
+                "type": "integer",
+                "format": "int64",
+                "description": "From the first sample to the last."
+              },
+              "stuckCount": {
+                "type": "integer"
+              },
+              "stuck": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                },
+                "description": "Threads on the same frame in every sample."
+              },
+              "blockedCount": {
+                "type": "integer"
+              },
+              "blocked": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                },
+                "description": "Threads blocked in every sample."
+              },
+              "hot": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string"
+                    },
+                    "cpuMs": {
+                      "type": "integer",
+                      "format": "int64",
+                      "description": "CPU used between the first and last sample."
+                    },
+                    "frame": {
+                      "type": "string"
+                    },
+                    "frames": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "description": "Threads that used the most CPU in between, with their stack."
+              }
+            }
+          }
+        }
+      },
+      "MBeanDomain": {
+        "type": "object",
+        "properties": {
+          "domain": {
+            "type": "string"
+          },
+          "mbeans": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "ObjectName"
+                },
+                "keys": {
+                  "type": "array",
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "description": "Key properties in the order written: [key, value]."
+                }
+              }
+            }
+          }
+        }
+      },
+      "MBean": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "className": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "attributes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "readable": {
+                  "type": "boolean"
+                },
+                "writable": {
+                  "type": "boolean"
+                },
+                "editable": {
+                  "type": "boolean",
+                  "description": "Its type can be set from the page."
+                },
+                "allowed": {
+                  "type": "boolean",
+                  "description": "--allow-attribute permits setting it."
+                },
+                "value": {
+                  "description": "The value as JSON (open types become objects and arrays), bounded in size."
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "operations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "returnType": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "params": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "type": {
+                        "type": "string"
+                      },
+                      "description": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
+                  }
+                },
+                "invocable": {
+                  "type": "boolean"
+                },
+                "impact": {
+                  "type": "string",
+                  "enum": [
+                    "INFO",
+                    "ACTION",
+                    "ACTION_INFO",
+                    "UNKNOWN"
+                  ]
+                },
+                "allowed": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "broadcaster": {
+            "type": "boolean",
+            "description": "It sends notifications: GET /api/vms/{id}/notifications can subscribe."
+          },
+          "notifications": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "className": {
+                  "type": "string"
+                },
+                "types": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "description": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "Notification": {
+        "type": "object",
+        "properties": {
+          "seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Numbered by this subscription."
+          },
+          "received": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "timeStamp": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "sequenceNumber": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "type": {
+            "type": "string"
+          },
+          "className": {
+            "type": "string"
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "userData": {
+            "description": "Bounded JSON; omitted when there is none."
+          }
+        }
+      },
+      "WatchItem": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "ObjectName"
+          },
+          "attribute": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "key": {
+            "type": "string",
+            "description": "For a composite value, the item to read (for example used of HeapMemoryUsage).",
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "name",
+          "attribute"
+        ]
+      },
+      "Values": {
+        "type": "object",
+        "properties": {
+          "ts": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "error": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "In the order asked; booleans are 0 or 1, anything not a number is an error."
+          }
+        }
+      },
+      "Snapshot": {
+        "type": "object",
+        "description": "Each part may instead be {\"error\": ...} when the JVM refused it or the snapshot ran out of time.",
+        "properties": {
+          "format": {
+            "const": "jconsole-web-snapshot/1"
+          },
+          "generatedBy": {
+            "type": "string"
+          },
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "redaction": {
+            "type": "string"
+          },
+          "vm": {
+            "$ref": "#/components/schemas/Vm"
+          },
+          "summary": {
+            "description": "As /summary, secrets replaced.",
+            "type": "object"
+          },
+          "sample": {
+            "$ref": "#/components/schemas/Sample"
+          },
+          "memoryPools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MemoryPool"
+            }
+          },
+          "threads": {
+            "type": "object"
+          },
+          "threadDump": {
+            "type": "string"
+          },
+          "diagnosticCommands": {
+            "type": "object",
+            "description": "VM.flags and GC.heap_info output."
+          }
+        }
+      },
+      "DcmdList": {
+        "type": "object",
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "commands": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "example": "GC.heap_info"
+                },
+                "operation": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "safe": {
+                  "type": "boolean",
+                  "description": "Read-only: every signed-in user may run it."
+                },
+                "allowed": {
+                  "type": "boolean",
+                  "description": "This user may run it."
+                },
+                "takesArguments": {
+                  "type": "boolean"
+                },
+                "choices": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Argument choices the page offers."
+                }
+              }
+            }
+          }
+        }
+      },
+      "DcmdRun": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string",
+            "example": "VM.uptime"
+          },
+          "arguments": {
+            "type": "string",
+            "description": "Space-separated, checked against the command's options."
+          }
+        },
+        "required": [
+          "command"
+        ]
+      },
+      "DcmdOutput": {
+        "type": "object",
+        "properties": {
+          "output": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "elapsedMs": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "Jfr": {
+        "type": "object",
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "configurations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "recordings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "NEW",
+                    "DELAYED",
+                    "RUNNING",
+                    "STOPPED",
+                    "CLOSED"
+                  ]
+                },
+                "startTime": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "stopTime": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "durationSeconds": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "size": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "maxSize": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "maxAgeSeconds": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "toDisk": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "allowed": {
+            "type": "object",
+            "properties": {
+              "start": {
+                "type": "boolean"
+              },
+              "stop": {
+                "type": "boolean"
+              },
+              "close": {
+                "type": "boolean"
+              },
+              "download": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      },
+      "JfrAction": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "const": "start"
+              },
+              "name": {
+                "type": "string"
+              },
+              "configuration": {
+                "type": "string",
+                "example": "default"
+              },
+              "durationSeconds": {
+                "type": "integer",
+                "format": "int64",
+                "description": "0: until stopped."
+              },
+              "maxSizeMb": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "stop",
+                  "close"
+                ]
+              },
+              "id": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "required": [
+              "action",
+              "id"
+            ]
+          }
+        ]
+      },
+      "Connect": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string",
+            "example": "service:jmx:rmi:///jndi/rmi://host:9010/jmxrmi"
+          },
+          "user": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string",
+            "format": "password"
+          }
+        },
+        "required": [
+          "url"
+        ]
+      },
+      "SetAttribute": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "attribute": {
+            "type": "string"
+          },
+          "value": {
+            "description": "JSON value, converted to the attribute's type."
+          }
+        },
+        "required": [
+          "name",
+          "attribute",
+          "value"
+        ]
+      },
+      "Invoke": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "signature": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Parameter types, to pick among overloads."
+          },
+          "params": {
+            "type": "array",
+            "items": {}
+          }
+        },
+        "required": [
+          "name",
+          "operation"
+        ]
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "Invalid input.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "Sign in required (or the session expired).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "Not allowed: a viewer asking for a write, a write not listed in --allow-operation/--allow-attribute, a cross-site request, or the JVM's own security refused it.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "No such JVM, MBean, thread or recording.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "The MBean sends no notifications.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "TooMany": {
+        "description": "Too many at once (per user or server-wide); try again shortly.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "JvmLost": {
+        "description": "The connection to the JVM was lost; the next request reconnects.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Busy": {
+        "description": "Too many calls to this JVM at once.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Timeout": {
+        "description": "The JVM did not answer in time.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "NotAvailable": {
+        "description": "Not available on this server's Java.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    },
+    "parameters": {
+      "vm": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "A JVM id from GET /api/vms: self, t0, pid1234, c1, ...",
+        "schema": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9]{1,24}$"
+        },
+        "example": "self"
+      }
+    },
+    "securitySchemes": {
+      "bearerToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "--auth token: the token (or a token file). For scripts."
+      },
+      "sessionCookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "jcw_session",
+        "description": "Set by POST /login or the OIDC sign-in; SameSite=Strict."
+      },
+      "basic": {
+        "type": "http",
+        "scheme": "basic",
+        "description": "--auth basic."
+      },
+      "metricsToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "The metrics token (--metrics-token-file), for /metrics only."
+      }
+    }
+  }
+}

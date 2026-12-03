@@ -207,6 +207,28 @@ location / {
 }
 ```
 
+## HTTP API
+
+Everything the page does is a JSON API under `/api/`, described in OpenAPI 3.1:
+[`src/main/resources/web/openapi.json`](src/main/resources/web/openapi.json), also served by the running server at
+`GET /api/openapi.json` (signed in, like the rest of the API). Open it in any OpenAPI tool (Swagger UI or Editor,
+Redocly, Postman...); none is bundled, to keep the jar free of third-party code. Scripts send
+`Authorization: Bearer <token>`:
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/api/vms
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/api/vms/self/sample
+```
+
+Writes (`POST`/`DELETE`) need `--allow-write` and an admin, must be `Content-Type: application/json` and are audited.
+
+## Links to a view
+
+The address bar follows the page: `#<jvm>/<tab>`, plus the MBean or thread on those tabs, so a view can be
+bookmarked, shared, reloaded, and Back and Forward move between views. For example
+`http://host:8080/#self/mbeans/java.lang:type=Memory`, `#t0/threads/42` or `#/dashboard`. The part after `#` never
+reaches the server (nor its logs); links made before (`#self`) still open that JVM's Overview.
+
 ## Prometheus metrics
 
 Off by default. Give a token (at least 8 characters, different from `--token`) and `GET /metrics` (under

@@ -275,6 +275,13 @@
   // ---- tabs -------------------------------------------------------------
 
   function showTab(name) {
+    markTab(name);
+    writeRoute();
+    loadTab();
+  }
+
+  /** Shows the tab (buttons and panel) without loading it. */
+  function markTab(name) {
     state.tab = name;
     for (const b of document.querySelectorAll('#tabs button')) {
       const on = b.dataset.tab === name;
@@ -283,8 +290,69 @@
       b.tabIndex = on ? 0 : -1;
     }
     for (const s of document.querySelectorAll('main > section')) s.hidden = s.id !== 'tab-' + name;
-    loadTab();
   }
+
+  // ---- URL routes (routes.js): #<vm>/<tab>/<item> ------------------------
+
+  const Routes = window.JcwRoutes;
+  const TAB_TITLES = { overview: 'Overview', memory: 'Memory', threads: 'Threads', mbeans: 'MBeans', summary: 'VM Summary', dcmd: 'Diagnostics', jfr: 'Flight Recorder', dashboard: 'All JVMs' };
+
+  /** The route of what the page shows now. */
+  function currentRoute() {
+    const item = state.tab === 'mbeans' ? state.mbean : state.tab === 'threads' ? state.thread : null;
+    return { vm: state.vm, tab: state.tab, item };
+  }
+
+  /**
+   * Puts the view in the URL: a new history entry (Back returns to the view before), or the current one replaced.
+   * pushState fires no hashchange, so this never re-applies what it records.
+   */
+  function writeRoute(replace) {
+    const h = Routes.format(currentRoute());
+    setTitle();
+    if (h === location.hash || (!h && !location.hash)) return;
+    const url = h || location.pathname + location.search;
+    if (replace) history.replaceState(null, '', url); else history.pushState(null, '', url);
+  }
+
+  /** The tab and JVM in the window title: history entries and bookmarks say which view they are. */
+  function setTitle() {
+    const vmName = state.vm && $('vm').selectedOptions[0] ? $('vm').selectedOptions[0].textContent : '';
+    document.title = [TAB_TITLES[state.tab], vmName, 'jconsole-web'].filter(Boolean).join(' · ');
+  }
+
+  /** Whether the tab exists for this user (Flight Recorder is for writers only). */
+  const tabAllowed = (t) => { const b = $('tabbtn-' + t); return !!b && !b.hidden; };
+
+  /**
+   * Shows the view the URL names (on load, Back, Forward, an edited or followed link). Unknown JVMs, tabs and items
+   * fall back to what is shown; the URL is then corrected in place.
+   */
+  async function applyRoute() {
+    const r = Routes.parse(location.hash);
+    const vmKnown = r.vm && [...$('vm').options].some((o) => o.value && o.value === r.vm);
+    const vm = vmKnown ? r.vm : state.vm;
+    const tab = r.tab && tabAllowed(r.tab) ? r.tab : r.vm || r.tab ? 'overview' : state.tab;
+    const vmChanged = vm !== state.vm;
+    const tabChanged = tab !== state.tab;
+    if (tabChanged) markTab(tab);
+    if (vmChanged) { $('vm').value = vm || ''; selectVm(vm, true); }
+    if (tab === 'mbeans' && vm) {
+      if (r.item && r.item !== state.mbean) {
+        await loadMBeans().catch((e) => banner(e.message));
+        if (vm === state.vm && state.tab === 'mbeans') await showMBean(r.item, true);
+      } else if (vmChanged || tabChanged) loadTab();
+    } else if (tab === 'threads' && vm) {
+      if (r.item != null && r.item !== state.thread) state.thread = r.item;
+      if (vmChanged || tabChanged || r.item != null) loadTab();
+    } else if (vmChanged || tabChanged) loadTab();
+    // a JVM or tab that is not there (or a fragment that is no route) is corrected in place; a route without an item
+    // keeps the one shown (Back to it must not rewrite the entry it came back to)
+    const corrected = Routes.format({ vm: state.vm, tab: state.tab, item: r.item }) !== location.hash;
+    if (corrected) writeRoute(true); else setTitle();
+  }
+
+  window.addEventListener('hashchange', () => { applyRoute().catch((e) => banner(e.message)); });
 
   function loadTab() {
     if (!state.vm && state.tab !== 'dashboard') return;
@@ -394,7 +462,9 @@
   }
 
   async function showThread(id, quiet) {
+    const picked = state.thread !== id;
     state.thread = id;
+    if (picked && !quiet) writeRoute();
     for (const tr of $('threadTable').tBodies[0].rows) tr.classList.toggle('sel', tr.dataset.tid === String(id));
     const pre = $('threadStack');
     try {
@@ -648,8 +718,9 @@
     for (const d of $('mbeanTree').querySelectorAll('details')) d.open = open;
   }
 
-  async function showMBean(name) {
+  async function showMBean(name, fromRoute) {
     state.mbean = name;
+    if (!fromRoute) writeRoute();
     const hadFocus = $('mbeanTree').contains(document.activeElement);
     renderTree();
     if (hadFocus) { const b = $('mbeanTree').querySelector('.leaf.sel .leaf-btn'); if (b) b.focus(); }
@@ -1024,7 +1095,7 @@
       }
       if (v.state === 'up') up++;
       const open = el('button', { type: 'button', class: 'link', text: v.name, title: 'Open ' + v.name + ' (' + v.detail + ')' });
-      open.addEventListener('click', () => { $('vm').value = v.id; selectVm(v.id); showTab('overview'); });
+      open.addEventListener('click', () => { markTab('overview'); $('vm').value = v.id; selectVm(v.id); });
       const label = { up: 'up', down: 'down', idle: 'not opened', skipped: 'not read' }[v.state] || v.state;
       const stateCell = el('td', null, el('span', { class: 'badge dash-' + v.state, text: label, title: v.error || '' }));
       if (v.error) stateCell.append(el('div', { class: 'muted small-text', text: v.error }));
@@ -1437,7 +1508,7 @@
     return vms;
   }
 
-  function selectVm(id) {
+  function selectVm(id, fromRoute) {
     state.vm = id || null;
     state.thread = null;
     cpuPrev = null;
@@ -1450,10 +1521,10 @@
     $('mbeanDetail').append(el('p', { class: 'muted', text: 'Select an MBean.' }));
     banner('');
     loadWatches();
-    if (!id) { stopStream(); $('status').textContent = ''; return; }
-    location.hash = id;
+    if (!fromRoute) writeRoute();
+    if (!id) { stopStream(); $('status').textContent = ''; if (state.tab === 'dashboard' && !fromRoute) loadTab(); return; }
     startStream();
-    loadTab();
+    if (!fromRoute) loadTab();
   }
 
   function renderWho() {
@@ -1477,10 +1548,12 @@
     $('gcBtn').hidden = !state.info.allowGc;
     $('tabbtn-jfr').hidden = !state.info.allowWrite;
     const vms = await loadVms();
-    let want = '';
-    try { want = decodeURIComponent(location.hash.slice(1)); } catch (_) { /* malformed #fragment: ignore it */ }
-    if (want && vms.some((v) => v.id === want)) { $('vm').value = want; selectVm(want); }
-    else if (vms.some((v) => v.id === 'self')) { $('vm').value = 'self'; selectVm('self'); }
+    // the URL names the view; with none (or a JVM that is gone), this JVM's Overview
+    const r = Routes.parse(location.hash);
+    if (!(r.vm && vms.some((v) => v.id === r.vm)) && r.tab !== 'dashboard' && vms.some((v) => v.id === 'self')) {
+      history.replaceState(null, '', Routes.format({ vm: 'self', tab: r.vm ? 'overview' : r.tab }) || '#self');
+    }
+    await applyRoute();
   }
 
   $('vm').addEventListener('change', (e) => selectVm(e.target.value));

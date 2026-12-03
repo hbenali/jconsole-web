@@ -14,7 +14,8 @@ itself: you wait for the draft, write the notes and publish it.
     gh api 'repos/hbenali/jconsole-web/code-scanning/alerts?state=open' -q length
     ```
 
-1. Bump the version (and any version references in docs), commit and push.
+1. Bump the version (and any version references: the README image tag and `info.version` in
+   `src/main/resources/web/openapi.json`, which a test checks), commit and push.
 
     ```sh
     git commit -am "chore: bump version to X.Y.Z" && git push origin <default-branch>
