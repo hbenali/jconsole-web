@@ -124,8 +124,10 @@ class ValuesTest {
     void toJsonBoundsSizeAndDepth() {
         assertEquals(5, Values.toJson(5));
         assertEquals("S", Values.toJson('S'));
-        String big = "a".repeat(30_000);
+        String big = "a".repeat(Values.MAX_STRING + 1);
         assertTrue(((String) Values.toJson(big)).endsWith("(truncated)"));
+        String xml = "<a>" + "x".repeat(100_000) + "</a>"; // a large XML or JSON value arrives whole, so it can be formatted
+        assertEquals(xml, Values.toJson(xml));
         Object nested = "leaf";
         for (int i = 0; i < 20; i++) {
             nested = List.of(nested);

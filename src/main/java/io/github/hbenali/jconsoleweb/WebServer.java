@@ -39,7 +39,7 @@ final class WebServer {
     private static final String OIDC_NAME = "jcw_oidc";
     private static final int MAX_BODY = 64 * 1024;
     private static final int MAX_STREAMS = 16;
-    private static final Set<String> STATIC = Set.of("app.js", "theme.js", "login.js", "style.css", "favicon.svg");
+    private static final Set<String> STATIC = Set.of("app.js", "formats.js", "theme.js", "login.js", "style.css", "favicon.svg");
 
     private final Config cfg;
     private final Targets targets;

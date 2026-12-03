@@ -14,7 +14,8 @@ import javax.management.openmbean.TabularData;
 final class Values {
     private static final int MAX_DEPTH = 6;
     private static final int MAX_ITEMS = 500;
-    private static final int MAX_STRING = 20_000;
+    /** One string value at most (the page formats and folds long XML/JSON values); the response budget still applies. */
+    static final int MAX_STRING = 256 * 1024;
 
     private Values() {}
 

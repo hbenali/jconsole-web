@@ -10,6 +10,9 @@
 - **Memory**: every memory pool with usage bars and peaks; run a GC (opt-in).
 - **Threads**: sortable table with state filters and CPU time, stack trace per thread, deadlock detection, full thread dump, and **compare dumps**: 2 to 5 samples 0.5 to 5 s apart showing stuck threads (RUNNABLE/BLOCKED on the same frame every time, with their common stack), the hottest threads by CPU time in between, and threads blocked throughout.
 - **MBeans**: grouped tree (domain > type > ...) with filter, attributes (nested values folded), set attributes and invoke operations (opt-in).
+  Long values and operation results are folded with Expand and Copy, and recognised formats are laid out: JSON, XML,
+  JWT (decoded, not verified), Base64 text, `key=value` maps, query strings, class paths and lists, CSV/TSV as a table;
+  stack traces and YAML are labelled; numbers that look like epoch milliseconds show the date on hover.
 - **VM summary**: VM, OS, JVM arguments, class path, system properties.
 - **Flight Recorder** (opt-in): start, stop, download and close JFR recordings of any JVM, remote ones included; open
   the `.jfr` file in JDK Mission Control or with `jfr print`.

@@ -23,6 +23,10 @@ jobs:
           cache: maven
       # -Werror with -Xlint:all is the lint step: warnings fail the compile.
       - run: mvn -B verify
+      # The page's value formatters (src/main/resources/web/formats.js); Node is preinstalled on the runner.
+      - name: Test the UI formatters
+        if: matrix.java == 21
+        run: node --test src/test/js/*.test.js
       - name: Keep the jar for the tag jobs
         if: startsWith(github.ref, 'refs/tags/') && matrix.java == 21
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

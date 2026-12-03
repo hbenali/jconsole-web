@@ -609,7 +609,7 @@
         if (a.error) {
           valCell.append(el('span', { class: 'error', text: a.error }));
         } else if (a.readable) {
-          valCell.append(renderValue(a.value));
+          valCell.append(renderValue(a.value, a.name));
         } else {
           valCell.textContent = '(write-only)';
         }
@@ -620,7 +620,7 @@
           btn.addEventListener('click', async () => {
             try {
               const r = await api(vmPath('attribute'), { method: 'POST', body: { name: d.name, attribute: a.name, value: input.value } });
-              if (valCell.firstChild) valCell.replaceChild(renderValue(r.value), valCell.firstChild);
+              if (valCell.firstChild) valCell.replaceChild(renderValue(r.value, a.name), valCell.firstChild);
               msg.textContent = ' saved';
             } catch (e) { msg.textContent = ' ' + e.message; }
           });
@@ -781,7 +781,7 @@
     const btn = el('button', { type: 'submit', class: 'primary', text: o.params.length ? 'Invoke' : 'Invoke now', disabled: !!reason });
     const note = el('span', { class: 'op-note', text: reason ? 'Cannot invoke: ' + reason : '' });
     const resHead = el('div', { class: 'op-result-head' });
-    const resBody = el('pre', { class: 'val' });
+    const resBody = el('div', { class: 'val' });
     const result = el('div', { class: 'op-result', hidden: true }, resHead, resBody);
     const form = el('form', { class: 'op-form', autocomplete: 'off' }, ...params.map((p) => p.field), el('div', { class: 'op-actions' }, btn, note));
     const card = el('div', { class: 'op', 'data-op': o.name },
@@ -797,25 +797,25 @@
     async function run() {
       btn.disabled = true; card.classList.add('busy');
       const t0 = performance.now();
-      let ok = true, text;
+      let ok = true, text, value;
       try {
         const r = await api(vmPath('invoke'), { method: 'POST',
           body: { name: mbean, operation: o.name, signature: o.params.map((p) => p.type), params: params.map((p) => p.input.value) } });
+        value = r.result;
         text = fmtValue(r.result);
         if (o.returnType === 'void' && r.result == null) text = '(void) completed';
       } catch (e) { ok = false; text = e.message; }
       const ms = Math.round(performance.now() - t0);
       clear(resHead);
-      const copy = el('button', { type: 'button', class: 'ghost', text: 'Copy' });
-      copy.addEventListener('click', async () => {
-        try { await navigator.clipboard.writeText(text); copy.textContent = 'Copied'; } catch (_) { copy.textContent = 'Copy failed'; }
-        setTimeout(() => { copy.textContent = 'Copy'; }, 1500);
-      });
+      const copy = copyButton(() => text);
       const close = el('button', { type: 'button', class: 'ghost', text: 'Clear' });
       close.addEventListener('click', () => { result.hidden = true; });
       resHead.append(el('span', { class: ok ? 'res-ok' : 'res-err', text: ok ? '✓ returned' : '✗ failed' }),
         el('span', { class: 'muted', text: ms + ' ms · ' + new Date().toLocaleTimeString() }), el('span', { class: 'spacer' }), copy, close);
-      resBody.textContent = text;
+      clear(resBody);
+      // a structured or long result gets the value box (format, expand, copy); errors and short values stay plain
+      resBody.append(ok && value != null && typeof value !== 'boolean' && typeof value !== 'number'
+        ? renderValue(value, o.name + ' result') : el('pre', { class: 'val', text }));
       result.hidden = false;
       btn.disabled = false; card.classList.remove('busy');
     }
@@ -835,15 +835,106 @@
     return card;
   }
 
-  function renderValue(v) {
+  /** Copies text; outside a secure context (plain http on the network) through a selected, hidden textarea. */
+  async function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+    const ta = el('textarea', { class: 'offscreen', 'aria-hidden': 'true', readonly: true });
+    ta.value = text;
+    document.body.append(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    if (!ok) throw new Error('copy failed');
+  }
+
+  function copyButton(getText, label) {
+    const b = el('button', { type: 'button', class: 'ghost', text: label || 'Copy', title: 'Copy to the clipboard' });
+    b.addEventListener('click', async () => {
+      const was = b.textContent;
+      try { await copyText(getText()); b.textContent = 'Copied'; } catch (_) { b.textContent = 'Copy failed'; }
+      setTimeout(() => { b.textContent = was; }, 1500);
+    });
+    return b;
+  }
+
+  const LONG_TEXT = 120;
+  const lineCount = (s) => (s.match(/\n/g) || []).length + 1;
+
+  /**
+   * A long or structured text value: what it looks like (JSON, XML, a class path, ...), its size, a formatted view
+   * when there is one (switchable to the raw text), collapsed to a few lines until expanded, and Copy (of what is shown).
+   */
+  function valueBox(text, opts) {
+    const o = opts || {};
+    const raw = String(text);
+    const cut = raw.endsWith(JcwFormats.CUT_MARKER);
+    const kind = JcwFormats.detect(raw);
+    const fmt = kind.kind === 'text' ? null : JcwFormats.format(raw, kind.kind);
+    let showFormatted = !!fmt;
+    const body = el('div', { class: 'vbox-body' });
+    const head = el('div', { class: 'vbox-head' });
+    const box = el('div', { class: 'vbox' }, head, body);
+    const sizeText = raw.length >= 1024 ? (raw.length / 1024).toFixed(1) + ' K chars' : raw.length + ' chars';
+    head.append(el('span', { class: 'badge', text: kind.label }), el('span', { class: 'muted', text: sizeText }));
+    if (fmt && fmt.note) head.append(el('span', { class: 'muted', text: '· ' + fmt.note }));
+    if (cut) head.append(el('span', { class: 'muted warn', text: '· cut by the server', title: 'The server sends at most 256 K characters of one value' }));
+    const actions = el('span', { class: 'vbox-actions' });
+    head.append(actions);
+    let toggle = null;
+    if (fmt) {
+      toggle = el('button', { type: 'button', class: 'ghost', 'aria-pressed': 'true', text: 'Formatted', title: 'Switch between the formatted and the raw text' });
+      toggle.addEventListener('click', () => { showFormatted = !showFormatted; draw(); });
+      actions.append(toggle);
+    }
+    const expand = el('button', { type: 'button', class: 'ghost', 'aria-expanded': 'false', text: 'Expand' });
+    expand.addEventListener('click', () => {
+      const open = box.classList.toggle('open');
+      expand.textContent = open ? 'Collapse' : 'Expand';
+      expand.setAttribute('aria-expanded', String(open));
+    });
+    actions.append(expand, copyButton(() => (showFormatted && fmt && fmt.text != null ? fmt.text : raw)));
+    function draw() {
+      clear(body);
+      if (toggle) { toggle.textContent = showFormatted ? 'Formatted' : 'Raw'; toggle.setAttribute('aria-pressed', String(showFormatted)); }
+      let shown;
+      if (showFormatted && fmt && fmt.rows) {
+        const tb = el('tbody');
+        fmt.rows.forEach((row, i) => tb.append(el('tr', null, ...row.map((c) => el(i === 0 ? 'th' : 'td', { text: c })))));
+        body.append(el('div', { class: 'vbox-table' }, el('table', null, tb)));
+        shown = fmt.rows.length;
+      } else {
+        const t = showFormatted && fmt ? fmt.text : raw;
+        body.append(el('pre', { class: 'vbox-pre', text: t, tabindex: '0', 'aria-label': (o.label || 'value') + ' (' + kind.label + ')' }));
+        shown = lineCount(t);
+      }
+      const long = shown > 8 || (shown === 1 && raw.length > 600);
+      expand.hidden = !long;
+      box.classList.toggle('collapsible', long);
+    }
+    draw();
+    return box;
+  }
+
+  function renderValue(v, label) {
     if (v !== null && typeof v === 'object') {
       const n = Array.isArray(v) ? v.length : Object.keys(v).length;
-      const det = el('details', null, el('summary', { class: 'muted', text: (Array.isArray(v) ? 'array' : 'object') + ' · ' + n + ' entries' }));
-      det.append(el('pre', { text: JSON.stringify(v, null, 2) }));
+      const json = JSON.stringify(v, null, 2);
+      const sum = el('summary', { class: 'muted', text: (Array.isArray(v) ? 'array' : 'object') + ' · ' + n + ' entries' });
+      const det = el('details', { class: 'obj' }, sum, el('div', { class: 'vbox-head' }, el('span', { class: 'vbox-actions' }, copyButton(() => json, 'Copy JSON'))),
+        valueBox(json, { label }));
       if (n <= 6) det.open = true;
       return det;
     }
-    return el('span', { text: v === null ? 'null' : String(v), class: typeof v === 'number' ? 'num-val' : '' });
+    if (typeof v === 'string' && (v.length > LONG_TEXT || v.includes('\n') || JcwFormats.detect(v).kind !== 'text')) {
+      return valueBox(v, { label });
+    }
+    const span = el('span', { text: v === null ? 'null' : String(v), class: typeof v === 'number' ? 'num-val' : '' });
+    const when = JcwFormats.epochHint(v);
+    if (when) { span.title = when + ' (if this is a time in milliseconds)'; span.classList.add('hint'); }
+    return span;
   }
 
   function fmtValue(v) {
@@ -949,7 +1040,7 @@
   $('dcmdForm').addEventListener('submit', (e) => { e.preventDefault(); if (!$('dcmdRun').disabled) runDcmd(); });
   $('dcmdCopy').addEventListener('click', async () => {
     const b = $('dcmdCopy');
-    try { await navigator.clipboard.writeText($('dcmdOut').textContent); b.textContent = 'Copied'; } catch (_) { b.textContent = 'Copy failed'; }
+    try { await copyText($('dcmdOut').textContent); b.textContent = 'Copied'; } catch (_) { b.textContent = 'Copy failed'; }
     setTimeout(() => { b.textContent = 'Copy'; }, 1500);
   });
   $('tabs').addEventListener('click', (e) => { if (e.target.dataset && e.target.dataset.tab) showTab(e.target.dataset.tab); });
