@@ -52,6 +52,9 @@ final class WebServer {
     private final Prometheus prometheus;
     /** Flight recording downloads at a time: each holds a worker and reads the JVM for as long as it takes. */
     private final java.util.concurrent.Semaphore jfrDownloads = new java.util.concurrent.Semaphore(2);
+    /** Diagnostic commands running at a time, server-wide: some pause the JVM (a thread dump, a heap histogram). */
+    private final java.util.concurrent.Semaphore dcmdRuns = new java.util.concurrent.Semaphore(MAX_DCMD_RUNS);
+    static final int MAX_DCMD_RUNS = 4;
     /** Open live streams per user (or per client address where all share one identity), see {@link #streamOwner}. */
     private final Map<String, AtomicInteger> streamsPerUser = new ConcurrentHashMap<>();
     private static final int MAX_STREAMS_PER_USER = 4;
@@ -676,7 +679,9 @@ final class WebServer {
             json(ex, 405, Json.obj("error", "method not allowed"));
             return;
         }
-        if (post) {
+        // A diagnostic command POST checks for itself: the safe ones are reads that every user may run (the same-origin
+        // check in route() still applies to them), the others are writes. Every other POST is a write.
+        if (post && !what.equals("dcmd")) {
             try {
                 requireWrite(ex, who);
             } catch (Targets.TargetException e) {
@@ -716,6 +721,8 @@ final class WebServer {
                     // a jlink'ed runtime without the jdk.management.jfr module
                     json(ex, 501, Json.obj("error", "this jconsole-web runs on a Java without the jdk.management.jfr module"));
                 }
+            } else if (what.equals("dcmd") && seg.length == 3) {
+                dcmd(ex, post, c, id, who);
             } else if (post && what.equals("gc")) {
                 requireListed(ex, who, id, policy.mayInvoke(MEMORY, "gc"), "--allow-operation", "java.lang:type=Memory#gc");
                 audit(ex, who, "write", "vm=" + id + " action=gc");
@@ -842,6 +849,72 @@ final class WebServer {
             return null;
         }, stuck);
         json(ex, 200, Json.obj("ok", true));
+    }
+
+    /**
+     * Diagnostic commands: GET dcmd lists what the JVM offers, POST dcmd {command, arguments} runs one. Safe commands
+     * ({@link Dcmd#isSafe}) are reads for every signed-in user, but still JSON only (with the same-origin check in
+     * route(), no other site can make a browser post one); every other command is a write: --allow-write, an admin, and
+     * --allow-operation naming the operation it runs. Every call is bounded and at most a few run at once.
+     */
+    private void dcmd(HttpExchange ex, boolean post, Targets.Conn c, String vm, Principal who) throws Exception {
+        Runnable stuck = () -> targets.drop(vm, c); // a JVM that stopped answering: the next request reconnects
+        if (!post) {
+            List<Dcmd.Command> cmds = JmxCalls.bounded(() -> Dcmd.list(c.mbs), stuck);
+            List<Object> out = new java.util.ArrayList<>();
+            for (Dcmd.Command cmd : cmds) {
+                out.add(Json.obj("name", cmd.name(), "operation", cmd.operation(), "description", cmd.description(),
+                        "safe", cmd.safe(), "allowed", dcmdAllowed(cmd, who), "takesArguments", cmd.takesArguments(),
+                        "choices", cmd.choices()));
+            }
+            json(ex, 200, Json.obj("available", !cmds.isEmpty(), "commands", out));
+            return;
+        }
+        requireJson(ex); // for every caller: a cross-site form cannot send JSON without a preflight
+        Map<String, Object> b = jsonBody(ex);
+        String name = str(b, "command");
+        if (!Dcmd.validName(name)) {
+            throw new IllegalArgumentException("command: a diagnostic command name such as VM.flags");
+        }
+        if (b.get("arguments") != null && !(b.get("arguments") instanceof String)) {
+            throw new IllegalArgumentException("arguments: a string");
+        }
+        String what = Dcmd.MBEAN + "#";
+        if (!Dcmd.isSafe(name)) {
+            // checked before the JVM is asked anything: a viewer learns nothing more by trying
+            String denied = !cfg.allowWrite ? "diagnostic commands other than the safe ones need --allow-write"
+                    : !who.admin() ? "your account is read-only" : null;
+            if (denied != null) {
+                audit(ex, who, "write-denied", "vm=" + vm + " action=dcmd command=" + name + " reason=" + denied);
+                throw new Targets.TargetException(403, denied, null);
+            }
+        }
+        Dcmd.Command cmd = Dcmd.find(JmxCalls.bounded(() -> Dcmd.list(c.mbs), stuck), name);
+        if (cmd == null) {
+            throw new Targets.TargetException(404, "this JVM has no diagnostic command " + name, null);
+        }
+        if (!cmd.safe()) {
+            requireListed(ex, who, vm, policy.mayInvoke(Dcmd.NAME, cmd.operation()), "--allow-operation", what + cmd.operation());
+        }
+        String[] args = Dcmd.arguments(cmd, str(b, "arguments"));
+        if (!dcmdRuns.tryAcquire()) {
+            throw new Targets.TargetException(429, "too many diagnostic commands running, try again shortly", null);
+        }
+        try {
+            // the command and how many options, never their values (VM.set_flag and the like carry written values)
+            audit(ex, who, cmd.safe() ? "dcmd" : "write", "vm=" + vm + " action=dcmd command=" + cmd.name() + " arguments=" + args.length);
+            long t0 = System.nanoTime();
+            Dcmd.Output o = JmxCalls.bounded(() -> Dcmd.run(c.mbs, cmd, args), stuck);
+            json(ex, 200, Json.obj("output", o.text(), "truncated", o.truncated(),
+                    "elapsedMs", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0)));
+        } finally {
+            dcmdRuns.release();
+        }
+    }
+
+    /** Whether this user may run the command here; what the page offers. */
+    private boolean dcmdAllowed(Dcmd.Command cmd, Principal who) {
+        return cmd.safe() || (cfg.allowWrite && who.admin() && policy.mayInvoke(Dcmd.NAME, cmd.operation()));
     }
 
     /**

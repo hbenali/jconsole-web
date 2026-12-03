@@ -90,6 +90,27 @@ disconnected and reconnected on the next request; at most 32 such calls wait at 
 never a short file that looks complete. A recording started from the page always has a size limit (1-2048 MiB, default 250) and runs
 at most a day, with the JVM's predefined `default` or `profile` settings only.
 
+### Diagnostic commands
+
+The Diagnostics tab runs HotSpot diagnostic commands (what `jcmd` runs) through the
+`com.sun.management:type=DiagnosticCommand` MBean. Two tiers:
+
+- **Read-only, for every signed-in user** (viewers too, no `--allow-write` needed): `VM.version`, `VM.uptime`,
+  `VM.flags`, `GC.heap_info`, `Thread.print` (optionally `-l`), `Compiler.codecache`, `VM.metaspace` and
+  `VM.native_memory summary`. They show what the other tabs already show and take no other options (400).
+- **Everything else is a write**: `--allow-write`, an admin, and with an operation list an entry naming the MBean
+  operation, e.g. `--allow-operation 'com.sun.management:type=DiagnosticCommand#gcClassHistogram'`
+  (`GC.class_histogram`). Options are free-form (at most 1000 characters, no control characters). Do not list
+  `DiagnosticCommand#*`: it includes `JVMTI.agent_load` (runs code), `VM.set_flag` (changes the JVM), `GC.heap_dump` and `JFR.dump`
+  (write files on the JVM's host), `VM.info` (prints environment variables, which often hold secrets) and
+  `Compiler.directives_add` (reads files).
+
+Running a read-only command is a POST too, so it gets the same cross-site protection as a write (same origin, JSON
+only). Each run is audited (`event=dcmd` for the read-only ones, `event=write` for the others, `write-denied` for
+refusals) with the command and the number of options, never their values. At most four commands run at once on the
+whole server (429 beyond), each call is bounded like the Flight Recorder ones (a JVM that stops answering is
+disconnected), and the output is cut at 2 MiB.
+
 ### Token links
 
 The printed link is `http://host:port/#token=...`. The token is in the URL fragment, which is never sent to the server or a proxy, and the page removes it from the address bar before it signs in. `/?token=...` is not accepted.

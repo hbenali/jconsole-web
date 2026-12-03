@@ -13,6 +13,10 @@
 - **VM summary**: VM, OS, JVM arguments, class path, system properties.
 - **Flight Recorder** (opt-in): start, stop, download and close JFR recordings of any JVM, remote ones included; open
   the `.jfr` file in JDK Mission Control or with `jfr print`.
+- **Diagnostics**: run HotSpot diagnostic commands (what `jcmd` runs) on any JVM, remote ones included. Read-only ones
+  (`VM.version`, `VM.uptime`, `VM.flags`, `GC.heap_info`, `Thread.print`, `Compiler.codecache`, `VM.metaspace`,
+  `VM.native_memory summary`) for every user; the others (heap histogram, heap dump, `VM.info`, `JFR.*`, ...) are
+  writes: `--allow-write`, an admin and, when there is an `--allow-operation` list, an entry in it.
 - Local JVMs of the same user (Attach API), remote JMX over RMI, or the JVM running jconsole-web itself.
 - Light, dark or system theme (switch in the header, remembered per browser), keyboard accessible (WCAG 2.1 AA / RGAA oriented), responsive down to phones.
 - Sign-in: shared token, none, HTTP Basic, form, reverse-proxy header, OpenID Connect, LDAP.
@@ -75,8 +79,8 @@ Local JVMs need nothing: jconsole-web attaches and starts the management agent i
 | `-t, --target NAME=URL` | remote JMX target (repeatable); `--jmx-user` + env `JCONSOLE_WEB_JMX_PASSWORD` |
 | `--no-local`, `--no-self` | hide local JVMs / the own JVM |
 | `--allow-connect` | let signed-in admins type any JMX URL in the UI |
-| `--allow-write` | allow setting attributes, invoking operations, GC and Flight Recorder (**off by default**) |
-| `--allow-operation P` | with `--allow-write`: only these operations, `P` = `OBJECT-NAME-PATTERN#NAME` (`*` in the name matches anything), e.g. `java.lang:type=Memory#gc`, `com.example:type=Cache,*#clear*`; repeatable, one per line in the environment |
+| `--allow-write` | allow setting attributes, invoking operations, GC, Flight Recorder and the non-read-only diagnostic commands (**off by default**) |
+| `--allow-operation P` | with `--allow-write`: only these operations, `P` = `OBJECT-NAME-PATTERN#NAME` (`*` in the name matches anything), e.g. `java.lang:type=Memory#gc`, `com.example:type=Cache,*#clear*`, `com.sun.management:type=DiagnosticCommand#gcClassHistogram` (a diagnostic command); repeatable, one per line in the environment |
 | `--allow-attribute P` | with `--allow-write`: only these attributes can be set (same form). With either list, writes outside the lists are refused |
 | `--auth MODE` | `token` (default), `none`, `basic`, `form`, `header`, `oidc` |
 | `--public-url URL` | external URL (needed for `oidc`; `https` makes cookies `Secure`) |

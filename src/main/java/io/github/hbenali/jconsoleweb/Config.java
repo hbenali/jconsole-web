@@ -99,13 +99,16 @@ final class Config {
                   --allow-connect      let admins open arbitrary JMX service URLs (rmi over jndi/rmi only)
                   --connect-allow-host H  with --allow-connect: only these target hosts (repeatable)
                   --no-serial-filter   do not restrict Java deserialization of data from monitored JVMs
-                  --allow-write        allow setting attributes, invoking operations, running GC, Flight Recorder
+                  --allow-write        allow setting attributes, invoking operations, running GC, Flight Recorder,
+                                       diagnostic commands beyond the read-only ones
                   --allow-operation P  with --allow-write: only these operations, P = OBJECT-NAME-PATTERN#NAME,
                                        e.g. java.lang:type=Memory#gc, com.example:type=Cache,*#clear*
                                        (repeatable; in the environment one per line). Flight Recorder:
                                        jdk.management.jfr:type=FlightRecorder#startRecording, ...#stopRecording,
                                        ...#closeRecording, ...#openStream (download). Avoid FlightRecorder#*: it
-                                       includes copyTo, which writes files on the JVM's host
+                                       includes copyTo, which writes files on the JVM's host. Diagnostic
+                                       commands: com.sun.management:type=DiagnosticCommand#OPERATION, e.g.
+                                       ...#gcClassHistogram (GC.class_histogram); avoid DiagnosticCommand#*
                   --allow-attribute P  with --allow-write: only these attributes can be set (same form)
                                        Either list makes the other strict too: with an operation list and
                                        no attribute list, no attribute can be set.

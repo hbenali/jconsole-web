@@ -250,7 +250,7 @@
 
   function loadTab() {
     if (!state.vm) return;
-    const run = { overview: redraw, memory: loadMemory, threads: loadThreads, mbeans: loadMBeans, summary: loadSummary, jfr: loadJfr }[state.tab];
+    const run = { overview: redraw, memory: loadMemory, threads: loadThreads, mbeans: loadMBeans, summary: loadSummary, dcmd: loadDcmd, jfr: loadJfr }[state.tab];
     Promise.resolve(run()).catch((e) => banner(e.message));
   }
 
@@ -534,6 +534,60 @@
 
   const shortType = (t) => String(t).replace(/^java\.(lang|util)\./, '');
 
+  // ---- Diagnostic commands ------------------------------------------------
+
+  let dcmdList = [];
+
+  async function loadDcmd() {
+    const d = await api(vmPath('dcmd'));
+    const sel = $('dcmdCmd'), keep = sel.value;
+    // safe ones for everyone; the others only when this user may run them here (the server checks again)
+    dcmdList = d.commands.filter((c) => c.safe || c.allowed);
+    clear(sel);
+    const safe = el('optgroup', { label: 'Read-only' }), other = el('optgroup', { label: 'Changes or reveals more (audited)' });
+    for (const c of dcmdList) (c.safe ? safe : other).append(el('option', { value: c.name, text: c.name }));
+    if (safe.children.length) sel.append(safe);
+    if (other.children.length) sel.append(other);
+    if (dcmdList.some((c) => c.name === keep)) sel.value = keep;
+    $('dcmdForm').hidden = !d.available;
+    if (!d.available) $('dcmdDesc').textContent = 'This JVM offers no diagnostic commands (it needs a HotSpot JVM).';
+    else dcmdSelected();
+  }
+
+  function dcmdSelected() {
+    const c = dcmdList.find((x) => x.name === $('dcmdCmd').value);
+    if (!c) return;
+    $('dcmdDesc').textContent = c.description + (c.safe ? '' : ' This command is not read-only: it can change or pause the JVM, write files on its host or show secrets.');
+    const ch = $('dcmdChoice');
+    clear(ch);
+    for (const v of c.choices) ch.append(el('option', { value: v, text: v === '' ? '(none)' : v }));
+    $('dcmdChoiceBox').hidden = c.choices.length < 2;
+    $('dcmdArgsBox').hidden = c.safe || !c.takesArguments;
+    $('dcmdArgs').value = '';
+  }
+
+  async function runDcmd() {
+    const c = dcmdList.find((x) => x.name === $('dcmdCmd').value);
+    if (!c) return;
+    const args = c.safe ? (c.choices.length ? $('dcmdChoice').value : '') : $('dcmdArgs').value;
+    $('dcmdRun').disabled = true;
+    $('dcmdMsg').textContent = 'Running ' + c.name + '…';
+    const t0 = performance.now();
+    let ok = true, text;
+    try {
+      const r = await api(vmPath('dcmd'), { method: 'POST', body: { command: c.name, arguments: args } });
+      text = r.output;
+    } catch (e) { ok = false; text = e.message; }
+    const ms = Math.round(performance.now() - t0);
+    $('dcmdMsg').textContent = '';
+    clear($('dcmdHead'));
+    $('dcmdHead').append(el('span', { class: ok ? 'res-ok' : 'res-err', text: ok ? '✓ ' + c.name : '✗ ' + c.name + ' failed' }), ' ',
+      el('span', { class: 'muted', text: ms + ' ms · ' + new Date().toLocaleTimeString() }));
+    $('dcmdOut').textContent = text;
+    $('dcmdResult').hidden = false;
+    $('dcmdRun').disabled = false;
+  }
+
   // ---- Flight Recorder ----------------------------------------------------
 
   async function loadJfr() {
@@ -712,6 +766,7 @@
     state.thread = null;
     mbeanData = null;
     state.mbean = null;
+    $('dcmdResult').hidden = true;
     clear($('mbeanDetail'));
     $('mbeanDetail').append(el('p', { class: 'muted', text: 'Select an MBean.' }));
     banner('');
@@ -785,6 +840,13 @@
       $('jfrMsg').textContent = 'Recording ' + r.id + ' started';
       await loadJfr();
     } catch (err) { $('jfrMsg').textContent = err.message; }
+  });
+  $('dcmdCmd').addEventListener('change', dcmdSelected);
+  $('dcmdForm').addEventListener('submit', (e) => { e.preventDefault(); if (!$('dcmdRun').disabled) runDcmd(); });
+  $('dcmdCopy').addEventListener('click', async () => {
+    const b = $('dcmdCopy');
+    try { await navigator.clipboard.writeText($('dcmdOut').textContent); b.textContent = 'Copied'; } catch (_) { b.textContent = 'Copy failed'; }
+    setTimeout(() => { b.textContent = 'Copy'; }, 1500);
   });
   $('tabs').addEventListener('click', (e) => { if (e.target.dataset && e.target.dataset.tab) showTab(e.target.dataset.tab); });
   $('threadRefresh').addEventListener('click', loadTab);

@@ -44,6 +44,7 @@
   <button role="tab" data-tab="threads">Threads</button>
   <button role="tab" data-tab="mbeans">MBeans</button>
   <button role="tab" data-tab="summary">VM Summary</button>
+  <button role="tab" data-tab="dcmd">Diagnostics</button>
   <button role="tab" data-tab="jfr" hidden>Flight Recorder</button>
 </div></nav>
 
@@ -104,6 +105,21 @@
 
   <section id="tab-summary" hidden>
     <div id="summaryBody"></div>
+  </section>
+
+  <section id="tab-dcmd" hidden>
+    <form id="dcmdForm" class="row" autocomplete="off">
+      <label>Command <select id="dcmdCmd" name="command"></select></label>
+      <label id="dcmdChoiceBox" hidden>Options <select id="dcmdChoice"></select></label>
+      <label id="dcmdArgsBox" hidden>Arguments <input id="dcmdArgs" name="arguments" maxlength="1000" spellcheck="false" placeholder="e.g. -all"></label>
+      <button type="submit" id="dcmdRun">Run</button>
+      <span id="dcmdMsg" class="muted" role="status"></span>
+    </form>
+    <p id="dcmdDesc" class="muted"></p>
+    <div id="dcmdResult" class="op-result" hidden>
+      <div class="op-result-head"><span id="dcmdHead"></span><span class="spacer"></span><button type="button" id="dcmdCopy" class="ghost">Copy</button></div>
+      <pre id="dcmdOut"></pre>
+    </div>
   </section>
 
   <section id="tab-jfr" hidden>
