@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "jconsole-web API",
-    "version": "0.7.0",
+    "version": "0.8.0",
     "summary": "Monitor and manage Java JVMs over JMX.",
     "description": "The JSON API behind the jconsole-web page. Every path is relative to the server's --base-path.\n\nSign-in depends on --auth: a bearer token or the session cookie (token, form, oidc), Basic auth (basic), a header set by a trusted proxy (header), or none.\n\nReads (GET) are open to every signed-in user. Writes (operations marked x-jcw-write) need --allow-write and an admin, must be JSON, come from the same origin, and are audited; --allow-operation and --allow-attribute narrow them further.\n\nEvery value read from a JVM is bounded in size; errors are {\"error\": \"...\"}.",
     "license": {
