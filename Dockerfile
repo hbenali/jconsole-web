@@ -1,6 +1,6 @@
 # Build the jar first (mvn -B package -DskipTests); the image only packages it,
 # so CI and local builds ship the exact jar that was tested.
-FROM azul/zulu-openjdk-alpine:25-jre-latest@sha256:1ab53946e2808c9f4e9cafba116ee54e99f5032e7cf8897d17297b2ff43eed94
+FROM azul/zulu-openjdk-alpine:25-jre-latest@sha256:e0142fa62fb99d67f84e89be2fe671805389559949cfaba0c78ef4c00e5d6655
 
 ARG VERSION=0.0.0-dev
 ARG REVISION=""
@@ -15,10 +15,7 @@ LABEL org.opencontainers.image.title="jconsole-web" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}"
 
-# Pick up the fixed OpenSSL (CVE-2026-124709, fixed in 3.5.9-r2) that the pinned base image does not have yet.
-# Remove this line once the base image digest includes it (Trivy in CI will say).
-RUN apk upgrade --no-cache libcrypto3 libssl3 \
- && addgroup -S -g 10001 jcw && adduser -S -u 10001 -G jcw -H -s /sbin/nologin jcw
+RUN addgroup -S -g 10001 jcw && adduser -S -u 10001 -G jcw -H -s /sbin/nologin jcw
 COPY target/jconsole-web-*.jar /app/jconsole-web.jar
 
 USER 10001:10001
