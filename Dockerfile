@@ -1,6 +1,6 @@
 # Build the jar first (mvn -B package -DskipTests); the image only packages it,
 # so CI and local builds ship the exact jar that was tested.
-FROM azul/zulu-openjdk-alpine:25-jre-latest@sha256:e0142fa62fb99d67f84e89be2fe671805389559949cfaba0c78ef4c00e5d6655
+FROM azul/zulu-openjdk-alpine:27-jre-latest@sha256:591aa39f6ed633b031c396e4eb2413ccf46b2efdbb7df1ec3d17c9b92a7e141e
 
 ARG VERSION=0.0.0-dev
 ARG REVISION=""
